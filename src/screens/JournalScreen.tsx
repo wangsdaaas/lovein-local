@@ -399,7 +399,7 @@ export const JournalScreen: React.FC = () => {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  content: { padding: 16, paddingBottom: 40, gap: 12, maxWidth: 720, width: '100%', alignSelf: 'center' },
+  content: { padding: 16, paddingBottom: 110, gap: 12, maxWidth: 720, width: '100%', alignSelf: 'center' },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   screenTitle: { fontSize: 22, fontWeight: '800' },
   screenSub: { fontSize: 12, marginTop: 2 },

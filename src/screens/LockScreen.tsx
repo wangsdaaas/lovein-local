@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Image,
   Modal,
@@ -10,13 +10,25 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import Svg, { Circle, Path } from 'react-native-svg';
+import Svg, { Circle, Defs, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import { useApp } from '../core/store';
-import { LockMode, SealedBox } from '../core/types';
+import { LockMode } from '../core/types';
 import { formatCountdown, formatDateTime, pickLocalImageDataUri } from '../core/format';
+import { LiquidGlass } from '../components/LiquidGlass';
+import { DualArcLockDial, LockDifficulty } from '../components/DualArcLockDial';
+import { BleConnectModal } from '../components/BleConnectModal';
 
-function buildScallopedCirclePath(cx: number, cy: number, r: number, bumps = 32, amp = 2.6): string {
+interface Props {
+  onBack?: () => void;
+  autoOpenCreator?: boolean;
+  onConsumedAutoOpen?: () => void;
+}
+
+type KeyHolderChoice = 'self' | 'blind_vault';
+type KeyStorageChoice = 'none' | 'photo_box' | 'ble_box';
+
+function buildScallopedCirclePath(cx: number, cy: number, r: number, bumps = 34, amp = 2.4): string {
   const steps = bumps * 6;
   const pts: string[] = [];
   for (let i = 0; i <= steps; i++) {
@@ -44,12 +56,21 @@ function formatReadableDuration(ms: number, isZh: boolean): string {
   return `${mins}m`;
 }
 
+function randomFourDigitCode(): string {
+  return String(Math.floor(1000 + Math.random() * 9000));
+}
+
 const WEEKDAY_LABELS_ZH = ['一', '二', '三', '四', '五', '六', '日'];
 const WEEKDAY_LABELS_EN = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 
-export const LockScreen: React.FC = () => {
+export const LockScreen: React.FC<Props> = ({
+  onBack,
+  autoOpenCreator,
+  onConsumedAutoOpen,
+}) => {
   const {
     colors,
+    isDark,
     t,
     settings,
     activeLock,
@@ -78,40 +99,38 @@ export const LockScreen: React.FC = () => {
   } = useApp();
 
   const isZh = settings.language === 'zh-Hans';
-  const connectedDevices = useMemo(() => bleDevices.filter((d) => d.connected), [bleDevices]);
   const lastLock = lockHistory[0] ?? null;
 
-  // Bottom sheet & modals
+  // Modals & bottom sheets
   const [showStartSheet, setShowStartSheet] = useState(false);
   const [showExtensionsPreview, setShowExtensionsPreview] = useState(false);
+  const [showBleModal, setShowBleModal] = useState(false);
+  const [showCustomDurModal, setShowCustomDurModal] = useState(false);
   const [showGoalModal, setShowGoalModal] = useState(false);
   const [goalInput, setGoalInput] = useState(String(settings.weeklyGoalHours || 24));
 
-  // Create lock state
-  const [title, setTitle] = useState('');
-  const [mode, setMode] = useState<LockMode>('standard');
-  const [durationMinutes, setDurationMinutes] = useState('60');
-  const [minHours, setMinHours] = useState('4');
-  const [maxHours, setMaxHours] = useState('16');
-  const [hideRemainingTime, setHideRemainingTime] = useState(false);
-  const [disallowSubTime, setDisallowSubTime] = useState(true);
-  const [allowEmergencyUnlock, setAllowEmergencyUnlock] = useState(true);
+  // Start Lock setup state (matching Screenshots 1 & 3)
+  const [durationMinutes, setDurationMinutes] = useState<number>(4320); // Default 3 days like screenshot 1!
+  const [customDays, setCustomDays] = useState('3');
+  const [customHours, setCustomHours] = useState('0');
+  const [customMins, setCustomMins] = useState('0');
+  const [difficulty, setDifficulty] = useState<LockDifficulty>('advanced');
+  const [keyHolder, setKeyHolder] = useState<KeyHolderChoice>('self');
+  const [keyStorage, setKeyStorage] = useState<KeyStorageChoice>('none');
+  const [blindCode, setBlindCode] = useState<string>(() => randomFourDigitCode());
+  const [sealPhotoUri, setSealPhotoUri] = useState<string | null>(null);
+  const [selectedBleId, setSelectedBleId] = useState<string | undefined>(undefined);
 
-  // Offline extension switches (matching screenshots 2 & 3)
+  // Offline extension toggles
   const [extDailyWheel, setExtDailyWheel] = useState(true);
   const [extTimedInspection, setExtTimedInspection] = useState(false);
   const [extInspectionHours, setExtInspectionHours] = useState('4');
   const [extHygieneOpening, setExtHygieneOpening] = useState(true);
+  const [hideRemainingTime, setHideRemainingTime] = useState(false);
   const [extTaskGacha, setExtTaskGacha] = useState(true);
-
-  // Sealed vault & BLE binding
-  const [sealKind, setSealKind] = useState<SealedBox['kind']>('combination');
-  const [sealValue, setSealValue] = useState('');
-  const [sealPhotoUri, setSealPhotoUri] = useState<string | null>(null);
-  const [selectedBleId, setSelectedBleId] = useState<string | undefined>(undefined);
   const [creating, setCreating] = useState(false);
 
-  // Active lock modals & toast
+  // Active interaction modals & toast
   const [toast, setToast] = useState<string | null>(null);
   const [showCheckInModal, setShowCheckInModal] = useState(false);
   const [checkInForInspection, setCheckInForInspection] = useState(false);
@@ -120,40 +139,66 @@ export const LockScreen: React.FC = () => {
   const [showEmergencyModal, setShowEmergencyModal] = useState(false);
   const [revealedModal, setRevealedModal] = useState<{ title: string; content: string; isPhoto: boolean } | null>(null);
 
-  const scallopedPath = useMemo(() => buildScallopedCirclePath(125, 125, 86, 36, 2.2), []);
+  const scallopedPath = useMemo(() => buildScallopedCirclePath(125, 125, 86, 36, 2.3), []);
+  const selectedBleDevice = useMemo(
+    () => bleDevices.find((d) => d.id === selectedBleId && d.connected),
+    [bleDevices, selectedBleId]
+  );
+
+  useEffect(() => {
+    if (autoOpenCreator && !activeLock) {
+      setShowStartSheet(true);
+      onConsumedAutoOpen?.();
+    }
+  }, [autoOpenCreator, activeLock, onConsumedAutoOpen]);
 
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3800);
   };
 
-  const handleOpenCreator = () => {
-    // Auto-select KS-CB-Trapped if connected
-    const ks = connectedDevices.find((d) => d.name.toLowerCase().includes('ks-cb-trapped'));
-    if (ks && !selectedBleId) {
-      setSelectedBleId(ks.id);
-    }
-    setShowStartSheet(true);
-  };
+  const bleRequiredButMissing = keyStorage === 'ble_box' && !selectedBleDevice;
 
   const handleStartLock = async () => {
-    if (creating) return;
+    if (creating || bleRequiredButMissing) return;
     setCreating(true);
     try {
-      const durMin = Math.max(1, Number(durationMinutes) || 60);
-      const minM = Math.max(1, Math.round((Number(minHours) || 2) * 60));
-      const maxM = Math.max(minM, Math.round((Number(maxHours) || 12) * 60));
-      const sealedRaw = sealKind === 'photo' ? sealPhotoUri ?? '' : sealValue.trim();
+      const mode: LockMode =
+        difficulty === 'hardcore' || difficulty === 'strict'
+          ? 'strict_sealed'
+          : hideRemainingTime
+            ? 'random_hidden'
+            : 'standard';
+
+      let sealedContent: { kind: 'combination' | 'note' | 'photo'; label: string; value: string } | undefined;
+      if (keyStorage === 'photo_box' && sealPhotoUri) {
+        sealedContent = {
+          kind: 'photo',
+          label: isZh ? '密码锁盒照片' : 'Lockbox Photo',
+          value: sealPhotoUri,
+        };
+      } else if (keyHolder === 'blind_vault') {
+        sealedContent = {
+          kind: 'combination',
+          label: isZh ? '盲设密码锁' : 'Blind Combination',
+          value: blindCode,
+        };
+      }
+
+      const diffNames: Record<LockDifficulty, string> = {
+        easy: isZh ? '入门锁定' : 'Easy Lock',
+        advanced: isZh ? '进阶锁定' : 'Advanced Lock',
+        strict: isZh ? '严格锁定' : 'Strict Lock',
+        hardcore: isZh ? '硬核锁定' : 'Hardcore Lock',
+      };
 
       await startLockSession({
-        title: title.trim() || (isZh ? '本地自律锁定' : 'Local Focus Lock'),
+        title: diffNames[difficulty],
         mode,
-        durationMinutes: durMin,
-        minMinutes: minM,
-        maxMinutes: maxM,
+        durationMinutes: Math.max(1, durationMinutes),
         hideRemainingTime,
-        disallowSubTime,
-        allowEmergencyUnlock,
+        disallowSubTime: difficulty === 'strict' || difficulty === 'hardcore',
+        allowEmergencyUnlock: difficulty !== 'hardcore',
         extensions: {
           dailyWheel: extDailyWheel,
           timedInspection: extTimedInspection,
@@ -162,26 +207,14 @@ export const LockScreen: React.FC = () => {
           hygieneAllowanceMinutes: 15,
           taskGacha: extTaskGacha,
         },
-        sealedContent: sealedRaw
-          ? {
-              kind: sealKind,
-              label:
-                sealKind === 'combination'
-                  ? t.lock.sealedKindCombo
-                  : sealKind === 'photo'
-                    ? t.lock.sealedKindPhoto
-                    : t.lock.sealedKindNote,
-              value: sealedRaw,
-            }
-          : undefined,
-        boundBleDeviceId: selectedBleId,
+        sealedContent,
+        boundBleDeviceId: keyStorage === 'ble_box' ? selectedBleDevice?.id : undefined,
       });
 
       setShowStartSheet(false);
-      setTitle('');
-      setSealValue('');
       setSealPhotoUri(null);
-      showToast(isZh ? '已上锁 · 本地单调时钟防篡改护航已开启' : 'Locked · Monotonic clock guard active');
+      setBlindCode(randomFourDigitCode());
+      showToast(isZh ? '已上锁 · 单调时钟防改时间护航已开启' : 'Locked · Monotonic clock guard active');
     } finally {
       setCreating(false);
     }
@@ -256,13 +289,15 @@ export const LockScreen: React.FC = () => {
     );
   };
 
-  const handleSaveGoal = () => {
-    const hrs = Math.max(0, Math.min(168, Number(goalInput) || 0));
-    updateSettings({ weeklyGoalHours: hrs });
-    setShowGoalModal(false);
+  const handleApplyCustomDuration = () => {
+    const d = Math.max(0, Number(customDays) || 0);
+    const h = Math.max(0, Number(customHours) || 0);
+    const m = Math.max(0, Number(customMins) || 0);
+    const total = Math.max(1, d * 1440 + h * 60 + m);
+    setDurationMinutes(total);
+    setShowCustomDurModal(false);
   };
 
-  // Hero progress math (using anti-tamper protected remaining ms!)
   const totalTargetMs = activeLock ? Math.max(1000, activeLock.targetDurationMs) : 1;
   const progress = activeLock
     ? activeLock.status === 'ready_to_unlock'
@@ -275,7 +310,6 @@ export const LockScreen: React.FC = () => {
 
   const sinceLastUnlockMs = lastLock ? Math.max(60000, nowMs - (lastLock.completedAt ?? lastLock.endsAt)) : 0;
   const lastLockDurMs = lastLock ? Math.max(60000, (lastLock.completedAt ?? lastLock.endsAt) - lastLock.startedAt) : 0;
-
   const activeHygieneUntil = activeLock?.extensions?.hygieneOpening.activeUntil;
   const hygieneRemainingMs = activeHygieneUntil ? activeHygieneUntil - nowMs : 0;
   const nextInspectionDue = activeLock?.extensions?.timedInspection.nextDueAt;
@@ -288,53 +322,77 @@ export const LockScreen: React.FC = () => {
     <ScrollView
       style={[styles.container, { backgroundColor: colors.bg }]}
       contentContainerStyle={styles.scrollContent}
+      showsVerticalScrollIndicator={false}
     >
-      {/* ================= WARM COCOA HERO SECTION (MATCHING SCREENSHOT 1) ================= */}
-      <View style={[styles.heroWrap, { backgroundColor: colors.heroBg }]}>
-        {/* Top Navigation Row */}
+      {/* ================= AZURE LIQUID GLASS HERO SECTION ================= */}
+      <View style={styles.heroWrap}>
+        <Svg
+          width="100%"
+          height="100%"
+          viewBox="0 0 400 500"
+          preserveAspectRatio="none"
+          style={StyleSheet.absoluteFill}
+        >
+          <Defs>
+            <LinearGradient id="lockHeroGrad" x1="0" y1="0" x2="0.9" y2="1">
+              <Stop offset="0%" stopColor={isDark ? '#1A52B8' : '#3C8DFF'} />
+              <Stop offset="55%" stopColor={isDark ? '#123A85' : '#2470EC'} />
+              <Stop offset="100%" stopColor={isDark ? '#0D2657' : '#60ACFF'} />
+            </LinearGradient>
+          </Defs>
+          <Rect x="0" y="0" width="400" height="500" fill="url(#lockHeroGrad)" />
+          <Circle cx="340" cy="70" r="110" fill="rgba(255,255,255,0.10)" />
+          <Circle cx="55" cy="240" r="90" fill="rgba(255,255,255,0.08)" />
+        </Svg>
+
+        {/* Top Bar */}
         <View style={styles.heroHeader}>
           <Pressable
             onPress={() => {
-              const res = simulateClockTamperCheck();
-              showToast(res.message);
+              if (onBack) onBack();
+              else showToast(simulateClockTamperCheck().message);
             }}
-            style={[styles.circleIconBtn, { backgroundColor: colors.heroGlass }]}
+            style={styles.circleIconBtn}
           >
-            <Ionicons
-              name={activeLock?.clockGuard?.tampered ? 'warning-outline' : 'shield-checkmark-outline'}
-              size={18}
-              color="#FFFFFF"
-            />
+            <Ionicons name={onBack ? 'chevron-back' : 'shield-checkmark-outline'} size={20} color="#FFFFFF" />
           </Pressable>
 
           <Text style={styles.heroHeaderTitle}>{isZh ? '锁定时长' : 'Lock Timer'}</Text>
 
-          <Pressable
-            onPress={() => setShowExtensionsPreview(true)}
-            style={[styles.circleIconBtn, { backgroundColor: colors.heroGlass }]}
-          >
-            <Ionicons name="settings-outline" size={18} color="#FFFFFF" />
-          </Pressable>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Pressable
+              onPress={() => showToast(simulateClockTamperCheck().message)}
+              style={styles.circleIconBtn}
+            >
+              <Ionicons
+                name={activeLock?.clockGuard?.tampered ? 'warning-outline' : 'shield-checkmark-outline'}
+                size={18}
+                color="#FFFFFF"
+              />
+            </Pressable>
+            <Pressable
+              onPress={() => setShowExtensionsPreview(true)}
+              style={styles.circleIconBtn}
+            >
+              <Ionicons name="settings-outline" size={18} color="#FFFFFF" />
+            </Pressable>
+          </View>
         </View>
 
         {toast ? (
           <View style={styles.heroToast}>
-            <Ionicons name="sparkles" size={14} color="#F7DEC7" />
+            <Ionicons name="sparkles" size={14} color="#D6EBFF" />
             <Text style={styles.heroToastText}>{toast}</Text>
           </View>
         ) : null}
 
-        {/* Concentric Translucent Rings + Lock Emblem / Countdown */}
+        {/* Concentric Scalloped Glass Rings */}
         <View style={styles.ringsContainer}>
           <Svg width={250} height={250} viewBox="0 0 250 250">
-            {/* Outer soft halo */}
-            <Circle cx={125} cy={125} r={120} fill="rgba(255,255,255,0.06)" />
-            <Circle cx={125} cy={125} r={104} fill="rgba(255,255,255,0.07)" />
-            {/* Scalloped ring matching reference screenshot */}
-            <Path d={scallopedPath} fill="rgba(255,255,255,0.18)" />
-            {/* Inner cocoa disk */}
-            <Circle cx={125} cy={125} r={67} fill="#967058" />
-            {/* Active progress ring overlay */}
+            <Circle cx={125} cy={125} r={120} fill="rgba(255,255,255,0.09)" />
+            <Circle cx={125} cy={125} r={104} fill="rgba(255,255,255,0.11)" />
+            <Path d={scallopedPath} fill="rgba(255,255,255,0.24)" />
+            <Circle cx={125} cy={125} r={67} fill="rgba(37, 117, 252, 0.34)" />
             {activeLock ? (
               <Circle
                 cx={125}
@@ -342,12 +400,12 @@ export const LockScreen: React.FC = () => {
                 r={progressRadius}
                 stroke={
                   activeLock.status === 'ready_to_unlock'
-                    ? '#7BE3B0'
+                    ? '#7BF1BA'
                     : activeLock.clockGuard?.tampered
-                      ? '#FF8A8A'
-                      : '#FFF4E8'
+                      ? '#FF9AA2'
+                      : '#FFFFFF'
                 }
-                strokeWidth={5}
+                strokeWidth={5.5}
                 fill="none"
                 strokeLinecap="round"
                 strokeDasharray={`${progressCirc} ${progressCirc}`}
@@ -361,7 +419,6 @@ export const LockScreen: React.FC = () => {
             ) : null}
           </Svg>
 
-          {/* Center Emblem & Text */}
           <View style={styles.ringCenter}>
             <View style={styles.centerLockCircle}>
               <Ionicons
@@ -394,12 +451,12 @@ export const LockScreen: React.FC = () => {
                         : 'Frozen'
                       : activeLock.clockGuard?.tampered
                         ? isZh
-                          ? '已拦截系统时间篡改'
+                          ? '已拦截时间篡改'
                           : 'Clock Tamper Blocked'
                         : activeLock.hideRemainingTime
                           ? isZh
                             ? '隐藏时间模式'
-                            : 'Hidden Time Mode'
+                            : 'Hidden Time'
                           : isZh
                             ? '单调时钟护航中'
                             : 'Clock Guarded'}
@@ -412,19 +469,19 @@ export const LockScreen: React.FC = () => {
                   {lastLock
                     ? isZh
                       ? `距上次开锁 ${formatReadableDuration(sinceLastUnlockMs, true)}`
-                      : `Unlocked ${formatReadableDuration(sinceLastUnlockMs, false)} ago`
+                      : `${formatReadableDuration(sinceLastUnlockMs, false)} since unlock`
                     : isZh
-                      ? '纯本地离线 · 单调时钟防改时间'
-                      : '100% Offline · Monotonic Clock Guard'}
+                      ? '单调时钟防篡改'
+                      : 'Monotonic Guard'}
                 </Text>
               </>
             )}
           </View>
         </View>
 
-        {/* Frosted Glass Bar inside Hero ("上一把锁" when idle, or Sealed/BLE bar when locked) */}
+        {/* Frosted Card inside Hero */}
         {activeLock ? (
-          <View style={[styles.frostedCard, { backgroundColor: colors.heroGlass }]}>
+          <View style={styles.frostedCard}>
             <View style={styles.frostedIconBox}>
               <Ionicons
                 name={activeLock.boundBleDeviceName ? 'bluetooth' : 'key-outline'}
@@ -435,7 +492,7 @@ export const LockScreen: React.FC = () => {
             <View style={{ flex: 1 }}>
               <Text style={styles.frostedTitle} numberOfLines={1}>
                 {activeLock.boundBleDeviceName
-                  ? `${activeLock.boundBleDeviceName} (${isZh ? '锁期拦截中' : 'Protected'})`
+                  ? `${activeLock.boundBleDeviceName} (${isZh ? '锁期拦截中' : 'Bound'})`
                   : activeLock.sealedBox
                     ? isZh
                       ? `AES-256-GCM 已封存 · ${activeLock.sealedBox.label}`
@@ -449,7 +506,7 @@ export const LockScreen: React.FC = () => {
                   ? `SHA256: ${activeLock.sealedBox.digestHex.slice(0, 16)}…`
                   : isZh
                     ? `已走单调时长 ${formatReadableDuration(activeLock.clockGuard?.verifiedElapsedMs ?? 0, true)}`
-                    : `Verified elapsed ${formatReadableDuration(activeLock.clockGuard?.verifiedElapsedMs ?? 0, false)}`}
+                    : `Elapsed ${formatReadableDuration(activeLock.clockGuard?.verifiedElapsedMs ?? 0, false)}`}
               </Text>
             </View>
             {activeLock.sealedBox ? (
@@ -465,7 +522,7 @@ export const LockScreen: React.FC = () => {
             ) : null}
           </View>
         ) : lastLock ? (
-          <View style={[styles.frostedCard, { backgroundColor: colors.heroGlass }]}>
+          <View style={styles.frostedCard}>
             <View style={styles.frostedIconBox}>
               <Ionicons name="lock-closed-outline" size={18} color="#FFFFFF" />
             </View>
@@ -486,9 +543,9 @@ export const LockScreen: React.FC = () => {
           </View>
         ) : null}
 
-        {/* Primary White Pill CTA Button (matching "开始上锁" in screenshot 1) */}
+        {/* Primary White Pill CTA */}
         {!activeLock ? (
-          <Pressable onPress={handleOpenCreator} style={styles.heroPrimaryWhiteBtn}>
+          <Pressable onPress={() => setShowStartSheet(true)} style={styles.heroPrimaryWhiteBtn}>
             <Text style={styles.heroPrimaryWhiteText}>{isZh ? '开始上锁' : 'Start Lock'}</Text>
           </Pressable>
         ) : activeLock.status === 'ready_to_unlock' ? (
@@ -496,34 +553,25 @@ export const LockScreen: React.FC = () => {
             onPress={() => void handleCompleteUnlock()}
             style={[styles.heroPrimaryWhiteBtn, { backgroundColor: '#E5FAEE' }]}
           >
-            <Text style={[styles.heroPrimaryWhiteText, { color: '#1B6B46' }]}>
+            <Text style={[styles.heroPrimaryWhiteText, { color: '#0E7C52' }]}>
               {t.lock.unsealAndUnlock}
             </Text>
           </Pressable>
         ) : (
           <View style={styles.heroActionRow}>
-            <Pressable
-              onPress={() => adjustLockMinutes(30)}
-              style={[styles.heroMiniAction, { backgroundColor: colors.heroGlass }]}
-            >
+            <Pressable onPress={() => adjustLockMinutes(30)} style={styles.heroMiniAction}>
               <Ionicons name="add-circle-outline" size={16} color="#FFFFFF" />
               <Text style={styles.heroMiniActionText}>+30分</Text>
             </Pressable>
             <Pressable
               disabled={activeLock.disallowSubTime}
               onPress={() => adjustLockMinutes(-15)}
-              style={[
-                styles.heroMiniAction,
-                { backgroundColor: colors.heroGlass, opacity: activeLock.disallowSubTime ? 0.35 : 1 },
-              ]}
+              style={[styles.heroMiniAction, { opacity: activeLock.disallowSubTime ? 0.38 : 1 }]}
             >
               <Ionicons name="remove-circle-outline" size={16} color="#FFFFFF" />
               <Text style={styles.heroMiniActionText}>-15分</Text>
             </Pressable>
-            <Pressable
-              onPress={toggleFreezeLock}
-              style={[styles.heroMiniAction, { backgroundColor: colors.heroGlass }]}
-            >
+            <Pressable onPress={toggleFreezeLock} style={styles.heroMiniAction}>
               <Ionicons
                 name={activeLock.status === 'frozen' ? 'play-outline' : 'snow-outline'}
                 size={16}
@@ -538,7 +586,7 @@ export const LockScreen: React.FC = () => {
                 setCheckInForInspection(false);
                 setShowCheckInModal(true);
               }}
-              style={[styles.heroMiniAction, { backgroundColor: colors.heroGlass }]}
+              style={styles.heroMiniAction}
             >
               <Ionicons name="camera-outline" size={16} color="#FFFFFF" />
               <Text style={styles.heroMiniActionText}>{isZh ? '打卡' : 'Photo'}</Text>
@@ -546,10 +594,10 @@ export const LockScreen: React.FC = () => {
             {activeLock.allowEmergencyUnlock ? (
               <Pressable
                 onPress={() => setShowEmergencyModal(true)}
-                style={[styles.heroMiniAction, { backgroundColor: 'rgba(185, 59, 59, 0.45)' }]}
+                style={[styles.heroMiniAction, { backgroundColor: 'rgba(220, 59, 75, 0.42)' }]}
               >
-                <Ionicons name="warning-outline" size={16} color="#FFD5D5" />
-                <Text style={[styles.heroMiniActionText, { color: '#FFD5D5' }]}>
+                <Ionicons name="warning-outline" size={16} color="#FFE4E8" />
+                <Text style={[styles.heroMiniActionText, { color: '#FFE4E8' }]}>
                   {isZh ? '破封' : 'Break'}
                 </Text>
               </Pressable>
@@ -557,7 +605,7 @@ export const LockScreen: React.FC = () => {
           </View>
         )}
 
-        {/* Curved Transition Arch into Dark Lower Deck */}
+        {/* Curved Arch Transition */}
         <View style={styles.archWrap} pointerEvents="none">
           <Svg width="100%" height={34} viewBox="0 0 400 34" preserveAspectRatio="none">
             <Path d="M0,34 Q200,-12 400,34 L400,34 L0,34 Z" fill={colors.bg} />
@@ -565,210 +613,210 @@ export const LockScreen: React.FC = () => {
         </View>
       </View>
 
-      {/* ================= DARK OBSIDIAN LOWER DECK ================= */}
+      {/* ================= LIQUID GLASS LOWER DECK ================= */}
       <View style={styles.lowerDeck}>
-        {/* Active Hygiene Opening Countdown Banner */}
+        {/* Active Hygiene Opening Countdown */}
         {activeLock && activeHygieneUntil ? (
-          <View style={[styles.darkCard, { backgroundColor: '#1E1510', borderColor: '#C98C66' }]}>
-            <View style={styles.extRow}>
-              <View style={[styles.extIconCircle, { backgroundColor: '#352218' }]}>
-                <Ionicons name="water-outline" size={20} color="#D89A72" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.extTitle, { color: colors.text }]}>
-                  {isZh ? '清洁开锁进行中' : 'Hygiene Opening Active'}
-                </Text>
-                <Text style={[styles.extDesc, { color: hygieneRemainingMs < 0 ? colors.danger : colors.accent }]}>
-                  {hygieneRemainingMs >= 0
-                    ? isZh
-                      ? `剩余归位时间：${formatCountdown(hygieneRemainingMs)}`
-                      : `Return within ${formatCountdown(hygieneRemainingMs)}`
-                    : isZh
-                      ? `已超时！归位将自动加时 +${activeLock.extensions?.hygieneOpening.penaltyMinutes ?? 30} 分钟`
-                      : 'Overtime! Returning now will apply penalty.'}
-                </Text>
-              </View>
-              <Pressable
-                onPress={() => {
-                  const r = finishHygieneOpening();
-                  showToast(
-                    r.latePenaltyMinutes > 0
+          <LiquidGlass style={{ borderColor: colors.accent }}>
+            <View style={styles.glassCardPad}>
+              <View style={styles.extRow}>
+                <View style={[styles.extIconCircle, { backgroundColor: colors.accentSoft }]}>
+                  <Ionicons name="water-outline" size={20} color={colors.accent} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.extTitle, { color: colors.text }]}>
+                    {isZh ? '清洁开锁进行中' : 'Hygiene Opening Active'}
+                  </Text>
+                  <Text style={[styles.extDesc, { color: hygieneRemainingMs < 0 ? colors.danger : colors.primary }]}>
+                    {hygieneRemainingMs >= 0
                       ? isZh
-                        ? `超时归位，已自动加时 +${r.latePenaltyMinutes} 分钟`
-                        : `Late return: +${r.latePenaltyMinutes}m penalty`
+                        ? `剩余归位时间：${formatCountdown(hygieneRemainingMs)}`
+                        : `Return within ${formatCountdown(hygieneRemainingMs)}`
                       : isZh
-                        ? '已按时完成清洁并重新上锁'
-                        : 'Returned on time!'
-                  );
-                }}
-                style={[styles.smallPillBtn, { backgroundColor: colors.primary }]}
-              >
-                <Text style={styles.smallPillBtnText}>{isZh ? '我已锁回' : 'Relocked'}</Text>
-              </Pressable>
+                        ? `已超时！归位将自动加时 +${activeLock.extensions?.hygieneOpening.penaltyMinutes ?? 30} 分钟`
+                        : 'Overtime! Returning applies penalty.'}
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={() => {
+                    const r = finishHygieneOpening();
+                    showToast(
+                      r.latePenaltyMinutes > 0
+                        ? isZh
+                          ? `超时归位，已自动加时 +${r.latePenaltyMinutes} 分钟`
+                          : `Late return: +${r.latePenaltyMinutes}m`
+                        : isZh
+                          ? '已按时完成清洁并重新上锁'
+                          : 'Returned on time!'
+                    );
+                  }}
+                  style={[styles.smallPillBtn, { backgroundColor: colors.primary }]}
+                >
+                  <Text style={styles.smallPillBtnText}>{isZh ? '我已锁回' : 'Relocked'}</Text>
+                </Pressable>
+              </View>
             </View>
-          </View>
+          </LiquidGlass>
         ) : null}
 
-        {/* Active Offline Extensions Controls (when locked) */}
+        {/* Active Offline Extensions Controls */}
         {activeLock?.extensions ? (
           <View style={{ gap: 10 }}>
-            {/* 每日轮盘 */}
             {activeLock.extensions.dailyWheel.enabled ? (
-              <View style={[styles.darkCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                <View style={styles.extRow}>
-                  <View style={[styles.extIconCircle, { backgroundColor: '#2E1A4D' }]}>
-                    <Ionicons name="star-outline" size={20} color="#B488FF" />
+              <LiquidGlass>
+                <View style={styles.glassCardPad}>
+                  <View style={styles.extRow}>
+                    <View style={[styles.extIconCircle, { backgroundColor: 'rgba(124, 58, 237, 0.14)' }]}>
+                      <Ionicons name="star-outline" size={20} color="#7C3AED" />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.extTitle, { color: colors.text }]}>
+                        {isZh ? '每日轮盘' : 'Daily Wheel'}
+                      </Text>
+                      <Text style={[styles.extDesc, { color: colors.textMuted }]}>
+                        {isZh
+                          ? `每天转一次，可能加时也可能减时（已转 ${activeLock.extensions.dailyWheel.spinCount} 次）`
+                          : `Spin once daily (${activeLock.extensions.dailyWheel.spinCount} spun)`}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={() => showToast(runLockRoulette().label)}
+                      style={[styles.smallPillBtn, { backgroundColor: '#7C3AED' }]}
+                    >
+                      <Text style={styles.smallPillBtnText}>{isZh ? '转一次' : 'Spin'}</Text>
+                    </Pressable>
                   </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.extTitle, { color: colors.text }]}>
-                      {isZh ? '每日轮盘' : 'Daily Wheel'}
-                    </Text>
-                    <Text style={[styles.extDesc, { color: colors.textMuted }]}>
-                      {isZh
-                        ? `每天转一次，可能加时也可能减时（已转 ${activeLock.extensions.dailyWheel.spinCount} 次）`
-                        : `Spin once daily for +/- time (${activeLock.extensions.dailyWheel.spinCount} spun)`}
-                    </Text>
-                  </View>
-                  <Pressable
-                    onPress={() => {
-                      const res = runLockRoulette();
-                      showToast(res.label);
-                    }}
-                    style={[styles.smallPillBtn, { backgroundColor: '#4E2D87' }]}
-                  >
-                    <Text style={styles.smallPillBtnText}>{isZh ? '转一次' : 'Spin'}</Text>
-                  </Pressable>
                 </View>
-              </View>
+              </LiquidGlass>
             ) : null}
 
-            {/* 定时查岗 */}
             {activeLock.extensions.timedInspection.enabled ? (
-              <View style={[styles.darkCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                <View style={styles.extRow}>
-                  <View style={[styles.extIconCircle, { backgroundColor: '#222B16' }]}>
-                    <Ionicons name="timer-outline" size={20} color="#9CC355" />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.extTitle, { color: colors.text }]}>
-                      {isZh ? '定时查岗' : 'Timed Inspection'}
-                    </Text>
-                    <Text style={[styles.extDesc, { color: colors.textMuted }]}>
-                      {nextInspectionDue
-                        ? isZh
-                          ? `下次查岗 ${formatCountdown(Math.max(0, nextInspectionDue - nowMs))} · 通过 ${activeLock.extensions.timedInspection.passedCount} / 漏 ${activeLock.extensions.timedInspection.missedCount}`
-                          : `Next due in ${formatCountdown(Math.max(0, nextInspectionDue - nowMs))}`
-                        : isZh
-                          ? '按时拍照确认，漏一次自动加时'
-                          : 'Photo check-in required on schedule'}
-                    </Text>
-                  </View>
-                  <Pressable
-                    onPress={() => {
-                      setCheckInForInspection(true);
-                      setShowCheckInModal(true);
-                    }}
-                    style={[styles.smallPillBtn, { backgroundColor: '#3B4F22' }]}
-                  >
-                    <Text style={styles.smallPillBtnText}>{isZh ? '拍照查岗' : 'Verify'}</Text>
-                  </Pressable>
-                </View>
-              </View>
-            ) : null}
-
-            {/* 清洁开锁 */}
-            {activeLock.extensions.hygieneOpening.enabled && !activeHygieneUntil ? (
-              <View style={[styles.darkCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                <View style={styles.extRow}>
-                  <View style={[styles.extIconCircle, { backgroundColor: '#2D1D16' }]}>
-                    <Ionicons name="water-outline" size={20} color="#C98C66" />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.extTitle, { color: colors.text }]}>
-                      {isZh ? '清洁开锁' : 'Hygiene Opening'}
-                    </Text>
-                    <Text style={[styles.extDesc, { color: colors.textMuted }]}>
-                      {isZh
-                        ? `每天可短暂开锁 ${activeLock.extensions.hygieneOpening.allowanceMinutes} 分钟（已用 ${activeLock.extensions.hygieneOpening.usedCount} 次）`
-                        : `1 temporary ${activeLock.extensions.hygieneOpening.allowanceMinutes}m opening/day`}
-                    </Text>
-                  </View>
-                  <Pressable
-                    onPress={async () => {
-                      const res = await startHygieneOpening();
-                      showToast(res.message);
-                    }}
-                    style={[styles.smallPillBtn, { backgroundColor: '#694632' }]}
-                  >
-                    <Text style={styles.smallPillBtnText}>{isZh ? '申请清洁' : 'Open'}</Text>
-                  </Pressable>
-                </View>
-              </View>
-            ) : null}
-
-            {/* 本地任务扭蛋 */}
-            {activeLock.extensions.taskGacha.enabled ? (
-              <View style={[styles.darkCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                <View style={styles.extRow}>
-                  <View style={[styles.extIconCircle, { backgroundColor: '#332211' }]}>
-                    <Ionicons name="gift-outline" size={20} color="#E0A33F" />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.extTitle, { color: colors.text }]}>
-                      {isZh ? '本地任务扭蛋' : 'Local Task Gacha'}
-                    </Text>
-                    <Text style={[styles.extDesc, { color: colors.textMuted }]}>
-                      {activeTask
-                        ? `${activeTask.title}（${isZh ? '剩余' : 'Left'} ${formatCountdown(Math.max(0, activeTask.dueAt - nowMs))}）`
-                        : isZh
-                          ? `抽取离线自律任务，完成减时，没完成加时（已完成 ${activeLock.extensions.taskGacha.completedCount}）`
-                          : `Draw local tasks for time rewards (${activeLock.extensions.taskGacha.completedCount} done)`}
-                    </Text>
-                  </View>
-                  {!activeTask ? (
+              <LiquidGlass>
+                <View style={styles.glassCardPad}>
+                  <View style={styles.extRow}>
+                    <View style={[styles.extIconCircle, { backgroundColor: colors.successSoft }]}>
+                      <Ionicons name="timer-outline" size={20} color={colors.success} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.extTitle, { color: colors.text }]}>
+                        {isZh ? '定时查岗' : 'Timed Inspection'}
+                      </Text>
+                      <Text style={[styles.extDesc, { color: colors.textMuted }]}>
+                        {nextInspectionDue
+                          ? isZh
+                            ? `下次查岗 ${formatCountdown(Math.max(0, nextInspectionDue - nowMs))} · 通过 ${activeLock.extensions.timedInspection.passedCount} / 漏 ${activeLock.extensions.timedInspection.missedCount}`
+                            : `Next due ${formatCountdown(Math.max(0, nextInspectionDue - nowMs))}`
+                          : isZh
+                            ? '按时拍照确认，漏一次自动加时'
+                            : 'Scheduled photo verification'}
+                      </Text>
+                    </View>
                     <Pressable
                       onPress={() => {
-                        const task = drawLocalGachaTask();
-                        if (task) showToast(`${isZh ? '抽到任务：' : 'Task: '}${task.title}`);
+                        setCheckInForInspection(true);
+                        setShowCheckInModal(true);
                       }}
-                      style={[styles.smallPillBtn, { backgroundColor: '#7B541B' }]}
+                      style={[styles.smallPillBtn, { backgroundColor: colors.success }]}
                     >
-                      <Text style={styles.smallPillBtnText}>{isZh ? '抽扭蛋' : 'Draw'}</Text>
+                      <Text style={styles.smallPillBtnText}>{isZh ? '拍照查岗' : 'Verify'}</Text>
                     </Pressable>
+                  </View>
+                </View>
+              </LiquidGlass>
+            ) : null}
+
+            {activeLock.extensions.hygieneOpening.enabled && !activeHygieneUntil ? (
+              <LiquidGlass>
+                <View style={styles.glassCardPad}>
+                  <View style={styles.extRow}>
+                    <View style={[styles.extIconCircle, { backgroundColor: colors.accentSoft }]}>
+                      <Ionicons name="water-outline" size={20} color={colors.accent} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.extTitle, { color: colors.text }]}>
+                        {isZh ? '清洁开锁' : 'Hygiene Opening'}
+                      </Text>
+                      <Text style={[styles.extDesc, { color: colors.textMuted }]}>
+                        {isZh
+                          ? `每天可短暂开锁 ${activeLock.extensions.hygieneOpening.allowanceMinutes} 分钟（已用 ${activeLock.extensions.hygieneOpening.usedCount} 次）`
+                          : `1 temporary ${activeLock.extensions.hygieneOpening.allowanceMinutes}m opening/day`}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={async () => showToast((await startHygieneOpening()).message)}
+                      style={[styles.smallPillBtn, { backgroundColor: colors.accent }]}
+                    >
+                      <Text style={styles.smallPillBtnText}>{isZh ? '申请清洁' : 'Open'}</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              </LiquidGlass>
+            ) : null}
+
+            {activeLock.extensions.taskGacha.enabled ? (
+              <LiquidGlass>
+                <View style={styles.glassCardPad}>
+                  <View style={styles.extRow}>
+                    <View style={[styles.extIconCircle, { backgroundColor: colors.warningSoft }]}>
+                      <Ionicons name="gift-outline" size={20} color={colors.warning} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.extTitle, { color: colors.text }]}>
+                        {isZh ? '本地任务扭蛋' : 'Local Task Gacha'}
+                      </Text>
+                      <Text style={[styles.extDesc, { color: colors.textMuted }]}>
+                        {activeTask
+                          ? `${activeTask.title}（${isZh ? '剩余' : 'Left'} ${formatCountdown(Math.max(0, activeTask.dueAt - nowMs))}）`
+                          : isZh
+                            ? `抽取离线自律任务，完成减时，没完成加时（已完成 ${activeLock.extensions.taskGacha.completedCount}）`
+                            : `Draw offline tasks (${activeLock.extensions.taskGacha.completedCount} done)`}
+                      </Text>
+                    </View>
+                    {!activeTask ? (
+                      <Pressable
+                        onPress={() => {
+                          const task = drawLocalGachaTask();
+                          if (task) showToast(`${isZh ? '抽到任务：' : 'Task: '}${task.title}`);
+                        }}
+                        style={[styles.smallPillBtn, { backgroundColor: colors.warning }]}
+                      >
+                        <Text style={styles.smallPillBtnText}>{isZh ? '抽扭蛋' : 'Draw'}</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                  {activeTask ? (
+                    <View style={[styles.gachaActions, { marginTop: 10 }]}>
+                      <Pressable
+                        onPress={() => {
+                          completeGachaTask();
+                          showToast(isZh ? `任务完成，已减时 -${activeTask.rewardMinutes} 分钟` : 'Task completed!');
+                        }}
+                        style={[styles.gachaBtn, { backgroundColor: colors.successSoft, borderColor: colors.success }]}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: colors.success }}>
+                          {isZh ? `完成 (-${activeTask.rewardMinutes}分)` : `Done (-${activeTask.rewardMinutes}m)`}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          abandonGachaTask();
+                          showToast(isZh ? `已放弃任务，加时 +${activeTask.penaltyMinutes} 分钟` : 'Task abandoned');
+                        }}
+                        style={[styles.gachaBtn, { backgroundColor: colors.dangerSoft, borderColor: colors.danger }]}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: colors.danger }}>
+                          {isZh ? `放弃 (+${activeTask.penaltyMinutes}分)` : `Skip (+${activeTask.penaltyMinutes}m)`}
+                        </Text>
+                      </Pressable>
+                    </View>
                   ) : null}
                 </View>
-                {activeTask ? (
-                  <View style={[styles.gachaActions, { marginTop: 10 }]}>
-                    <Pressable
-                      onPress={() => {
-                        completeGachaTask();
-                        showToast(isZh ? `任务完成，已减时 -${activeTask.rewardMinutes} 分钟` : 'Task completed!');
-                      }}
-                      style={[styles.gachaBtn, { backgroundColor: colors.successSoft, borderColor: colors.success }]}
-                    >
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: colors.success }}>
-                        {isZh ? `完成 (-${activeTask.rewardMinutes}分)` : `Done (-${activeTask.rewardMinutes}m)`}
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => {
-                        abandonGachaTask();
-                        showToast(isZh ? `已放弃任务，加时 +${activeTask.penaltyMinutes} 分钟` : 'Task abandoned');
-                      }}
-                      style={[styles.gachaBtn, { backgroundColor: colors.dangerSoft, borderColor: colors.danger }]}
-                    >
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: colors.danger }}>
-                        {isZh ? `放弃 (+${activeTask.penaltyMinutes}分)` : `Skip (+${activeTask.penaltyMinutes}m)`}
-                      </Text>
-                    </Pressable>
-                  </View>
-                ) : null}
-              </View>
+              </LiquidGlass>
             ) : null}
           </View>
         ) : null}
 
-        {/* ================= WEEKLY LOCKING SECTION (MATCHING SCREENSHOT 1) ================= */}
+        {/* Weekly Lock Card */}
         <View style={styles.sectionHeaderRow}>
           <Text style={[styles.sectionHeaderTitle, { color: colors.text }]}>
             {isZh ? '本周锁定' : 'This Week'}
@@ -780,720 +828,805 @@ export const LockScreen: React.FC = () => {
           </Pressable>
         </View>
 
-        <View style={[styles.weeklyCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          {/* 7 Weekday Rings */}
-          <View style={styles.weekRingsRow}>
-            {weeklyStats.dayMinutes.map((mins, idx) => {
-              const isToday = idx === weeklyStats.todayIdx;
-              const pct = Math.min(1, mins / Math.max(60, (weeklyStats.goalHours || 14) * 60 / 7));
-              const r = 14;
-              const c = 2 * Math.PI * r;
-              return (
-                <View key={idx} style={styles.dayCol}>
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      fontWeight: isToday ? '700' : '500',
-                      color: isToday ? colors.primary : colors.textMuted,
-                      marginBottom: 6,
-                    }}
-                  >
-                    {weekdayLabels[idx]}
-                  </Text>
-                  <Svg width={36} height={36} viewBox="0 0 36 36">
-                    <Circle
-                      cx={18}
-                      cy={18}
-                      r={r}
-                      fill={isToday ? 'rgba(146, 98, 71, 0.25)' : 'transparent'}
-                      stroke={colors.border}
-                      strokeWidth={3}
-                    />
-                    {mins > 0 ? (
+        <LiquidGlass>
+          <View style={styles.weeklyInner}>
+            <View style={styles.weekRingsRow}>
+              {weeklyStats.dayMinutes.map((mins, idx) => {
+                const isToday = idx === weeklyStats.todayIdx;
+                const pct = Math.min(1, mins / Math.max(60, ((weeklyStats.goalHours || 14) * 60) / 7));
+                const r = 14;
+                const c = 2 * Math.PI * r;
+                return (
+                  <View key={idx} style={styles.dayCol}>
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: isToday ? '800' : '500',
+                        color: isToday ? colors.primary : colors.textMuted,
+                        marginBottom: 6,
+                      }}
+                    >
+                      {weekdayLabels[idx]}
+                    </Text>
+                    <Svg width={36} height={36} viewBox="0 0 36 36">
                       <Circle
                         cx={18}
                         cy={18}
                         r={r}
-                        fill="none"
-                        stroke={colors.primary}
+                        fill={isToday ? colors.primarySoft : 'transparent'}
+                        stroke={colors.border}
                         strokeWidth={3}
-                        strokeLinecap="round"
-                        strokeDasharray={`${c} ${c}`}
-                        strokeDashoffset={c * (1 - Math.max(0.15, pct))}
-                        transform="rotate(-90 18 18)"
                       />
-                    ) : null}
-                  </Svg>
-                </View>
-              );
-            })}
-          </View>
-
-          <Text style={[styles.weeklyTotalText, { color: colors.text }]}>
-            {isZh ? `本周 ${weeklyStats.totalHours}h` : `${weeklyStats.totalHours}h this week`}
-          </Text>
-          <Text style={[styles.weeklyGoalSub, { color: colors.textMuted }]}>
-            {weeklyStats.goalHours > 0
-              ? isZh
-                ? `每周目标 ${weeklyStats.goalHours}h · 已完成 ${Math.min(100, Math.round((weeklyStats.totalHours / weeklyStats.goalHours) * 100))}%`
-                : `Goal ${weeklyStats.goalHours}h · ${Math.min(100, Math.round((weeklyStats.totalHours / weeklyStats.goalHours) * 100))}% reached`
-              : isZh
-                ? '尚未设置目标'
-                : 'No goal set yet'}
-          </Text>
-
-          {/* Subtle daily bar chart */}
-          <View style={styles.barChartWrap}>
-            <Text style={[styles.barAxisLabel, { color: colors.textMuted }]}>
-              {isZh ? `${Math.round(maxWeekMin)}分` : `${Math.round(maxWeekMin)}m`}
-            </Text>
-            <View style={[styles.barChartLine, { borderTopColor: colors.border }]}>
-              {weeklyStats.dayMinutes.map((mins, i) => {
-                const h = Math.max(4, Math.round((mins / maxWeekMin) * 44));
-                return (
-                  <View key={i} style={styles.barCol}>
-                    <View
-                      style={[
-                        styles.barFill,
-                        {
-                          height: h,
-                          backgroundColor: mins > 0 ? colors.primary : colors.surfaceAlt,
-                        },
-                      ]}
-                    />
+                      {mins > 0 ? (
+                        <Circle
+                          cx={18}
+                          cy={18}
+                          r={r}
+                          fill="none"
+                          stroke={colors.primary}
+                          strokeWidth={3}
+                          strokeLinecap="round"
+                          strokeDasharray={`${c} ${c}`}
+                          strokeDashoffset={c * (1 - Math.max(0.15, pct))}
+                          transform="rotate(-90 18 18)"
+                        />
+                      ) : null}
+                    </Svg>
                   </View>
                 );
               })}
             </View>
-          </View>
-        </View>
 
-        {/* Active Lock Audit Log & Check-ins */}
-        {activeLock ? (
-          <View style={[styles.darkCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-            <Text style={[styles.cardTitle, { color: colors.text, marginBottom: 8 }]}>
-              {t.lock.auditLog}
+            <Text style={[styles.weeklyTotalText, { color: colors.text }]}>
+              {isZh ? `本周 ${weeklyStats.totalHours}h` : `${weeklyStats.totalHours}h this week`}
             </Text>
-            {activeLock.logs.slice(0, 8).map((log) => (
-              <View key={log.id} style={styles.logItem}>
-                <View
-                  style={[
-                    styles.logDot,
-                    {
-                      backgroundColor:
-                        log.type === 'clock_tamper' || log.type === 'inspection_miss'
-                          ? colors.danger
-                          : colors.primary,
-                    },
-                  ]}
-                />
-                <Text style={[styles.logText, { color: colors.textSecondary }]} numberOfLines={2}>
-                  {log.detail}
-                </Text>
-                <Text style={[styles.logTime, { color: colors.textMuted }]}>
-                  {new Date(log.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                </Text>
+            <Text style={[styles.weeklyGoalSub, { color: colors.textMuted }]}>
+              {weeklyStats.goalHours > 0
+                ? isZh
+                  ? `每周目标 ${weeklyStats.goalHours}h · 已完成 ${Math.min(100, Math.round((weeklyStats.totalHours / weeklyStats.goalHours) * 100))}%`
+                  : `Goal ${weeklyStats.goalHours}h`
+                : isZh
+                  ? '尚未设置目标'
+                  : 'No goal set yet'}
+            </Text>
+
+            <View style={styles.barChartWrap}>
+              <Text style={[styles.barAxisLabel, { color: colors.textMuted }]}>
+                {isZh ? `${Math.round(maxWeekMin)}分` : `${Math.round(maxWeekMin)}m`}
+              </Text>
+              <View style={[styles.barChartLine, { borderTopColor: colors.border }]}>
+                {weeklyStats.dayMinutes.map((mins, i) => {
+                  const h = Math.max(4, Math.round((mins / maxWeekMin) * 44));
+                  return (
+                    <View key={i} style={styles.barCol}>
+                      <View
+                        style={[
+                          styles.barFill,
+                          { height: h, backgroundColor: mins > 0 ? colors.primary : colors.border },
+                        ]}
+                      />
+                    </View>
+                  );
+                })}
               </View>
-            ))}
+            </View>
           </View>
+        </LiquidGlass>
+
+        {/* Active Lock Audit Log */}
+        {activeLock ? (
+          <LiquidGlass>
+            <View style={styles.glassCardPad}>
+              <Text style={[styles.cardTitle, { color: colors.text, marginBottom: 6 }]}>
+                {t.lock.auditLog}
+              </Text>
+              {activeLock.logs.slice(0, 8).map((log) => (
+                <View key={log.id} style={styles.logItem}>
+                  <View
+                    style={[
+                      styles.logDot,
+                      {
+                        backgroundColor:
+                          log.type === 'clock_tamper' || log.type === 'inspection_miss'
+                            ? colors.danger
+                            : colors.primary,
+                      },
+                    ]}
+                  />
+                  <Text style={[styles.logText, { color: colors.textSecondary }]} numberOfLines={2}>
+                    {log.detail}
+                  </Text>
+                  <Text style={[styles.logTime, { color: colors.textMuted }]}>
+                    {new Date(log.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          </LiquidGlass>
         ) : null}
 
-        {/* Lock History */}
-        <View style={[styles.darkCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          <Text style={[styles.cardTitle, { color: colors.text, marginBottom: 8 }]}>
-            {t.lock.historyTitle} ({lockHistory.length})
-          </Text>
-          {lockHistory.length === 0 ? (
-            <Text style={{ fontSize: 12, color: colors.textMuted }}>{t.lock.noHistory}</Text>
-          ) : (
-            lockHistory.map((item) => (
-              <View
-                key={item.id}
-                style={[styles.historyRow, { backgroundColor: colors.surfaceAlt, borderColor: colors.border }]}
-              >
-                <View style={{ flex: 1 }}>
-                  <View style={styles.historyTitleRow}>
-                    <Text style={[styles.rowTitle, { color: colors.text }]}>{item.title}</Text>
-                    <View
-                      style={[
-                        styles.pillTag,
-                        {
-                          backgroundColor:
-                            item.status === 'emergency_broken' ? colors.dangerSoft : colors.successSoft,
-                        },
-                      ]}
-                    >
-                      <Text
+        {/* Past Lock History */}
+        <LiquidGlass>
+          <View style={styles.glassCardPad}>
+            <Text style={[styles.cardTitle, { color: colors.text, marginBottom: 6 }]}>
+              {t.lock.historyTitle} ({lockHistory.length})
+            </Text>
+            {lockHistory.length === 0 ? (
+              <Text style={{ fontSize: 12, color: colors.textMuted }}>{t.lock.noHistory}</Text>
+            ) : (
+              lockHistory.map((item) => (
+                <View
+                  key={item.id}
+                  style={[styles.historyRow, { backgroundColor: colors.surfaceAlt, borderColor: colors.border }]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <View style={styles.historyTitleRow}>
+                      <Text style={[styles.rowTitle, { color: colors.text }]}>{item.title}</Text>
+                      <View
                         style={[
-                          styles.pillTagText,
-                          { color: item.status === 'emergency_broken' ? colors.danger : colors.success },
+                          styles.pillTag,
+                          {
+                            backgroundColor:
+                              item.status === 'emergency_broken' ? colors.dangerSoft : colors.successSoft,
+                          },
                         ]}
                       >
-                        {item.status === 'emergency_broken' ? t.lock.emergencyUnlock : t.common.done}
-                      </Text>
-                    </View>
-                  </View>
-                  <Text style={[styles.rowSub, { color: colors.textMuted }]}>
-                    {formatDateTime(item.startedAt)} ·{' '}
-                    {formatReadableDuration((item.completedAt ?? item.endsAt) - item.startedAt, isZh)}
-                  </Text>
-                  {item.unsealedPreview && !item.unsealedPreview.startsWith('data:image') ? (
-                    <Text style={[styles.monoSmall, { color: colors.primary, marginTop: 4 }]}>
-                      {t.lock.unsealedTitle}: {item.unsealedPreview}
-                    </Text>
-                  ) : null}
-                </View>
-                <Pressable onPress={() => deleteLockHistoryItem(item.id)} style={{ padding: 6 }}>
-                  <Ionicons name="trash-outline" size={18} color={colors.textMuted} />
-                </Pressable>
-              </View>
-            ))
-          )}
-        </View>
-      </View>
-
-      {/* ================= BOTTOM SHEET: 开始上锁 + 扩展玩法 (MATCHING SCREENSHOT 3) ================= */}
-      <Modal visible={showStartSheet} transparent animationType="slide">
-        <View style={styles.sheetBackdrop}>
-          <View style={[styles.sheetContainer, { backgroundColor: '#100D0B', borderColor: '#27201C' }]}>
-            <View style={styles.sheetHandle} />
-            <View style={styles.sheetHeaderRow}>
-              <View style={{ width: 28 }} />
-              <View style={{ flex: 1, alignItems: 'center' }}>
-                <Text style={styles.sheetTitle}>{isZh ? '开始上锁' : 'Start Lock'}</Text>
-                <Text style={styles.sheetSubtitle}>
-                  {isZh
-                    ? '时长和难度先定下来，锁上之后就改不了了。'
-                    : 'Choose duration and extensions before locking.'}
-                </Text>
-              </View>
-              <Pressable onPress={() => setShowStartSheet(false)} style={{ padding: 4 }}>
-                <Ionicons name="close" size={22} color="#8F7D70" />
-              </Pressable>
-            </View>
-
-            <ScrollView style={styles.sheetScroll} contentContainerStyle={{ paddingBottom: 20, gap: 10 }}>
-              {/* Duration & Mode */}
-              <Text style={styles.sheetSectionTitle}>{isZh ? '锁定时长与模式' : 'Duration & Mode'}</Text>
-              <TextInput
-                value={title}
-                onChangeText={setTitle}
-                placeholder={isZh ? '锁的名称（如：自律专注 / 锁盒 24h）' : 'Session title'}
-                placeholderTextColor="#7A6B60"
-                style={styles.sheetInput}
-              />
-
-              <View style={styles.chipRow}>
-                {(
-                  [
-                    { id: 'standard', label: isZh ? '固定时长' : 'Fixed' },
-                    { id: 'random_hidden', label: isZh ? '随机区间' : 'Random Range' },
-                    { id: 'strict_sealed', label: isZh ? '严格模式' : 'Strict' },
-                  ] as const
-                ).map((m) => {
-                  const sel = mode === m.id;
-                  return (
-                    <Pressable
-                      key={m.id}
-                      onPress={() => {
-                        setMode(m.id);
-                        if (m.id === 'random_hidden') setHideRemainingTime(true);
-                        if (m.id === 'strict_sealed') setDisallowSubTime(true);
-                      }}
-                      style={[
-                        styles.sheetChip,
-                        { backgroundColor: sel ? '#9A7055' : '#1B1512', borderColor: sel ? '#C99572' : '#2C231E' },
-                      ]}
-                    >
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: sel ? '#FFFFFF' : '#C8B6A8' }}>
-                        {m.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              {mode === 'random_hidden' ? (
-                <View style={styles.twoCol}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.sheetMiniLbl}>{t.lock.minHours}</Text>
-                    <TextInput
-                      value={minHours}
-                      onChangeText={(v) => setMinHours(v.replace(/[^0-9]/g, ''))}
-                      keyboardType="numeric"
-                      style={styles.sheetInput}
-                    />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.sheetMiniLbl}>{t.lock.maxHours}</Text>
-                    <TextInput
-                      value={maxHours}
-                      onChangeText={(v) => setMaxHours(v.replace(/[^0-9]/g, ''))}
-                      keyboardType="numeric"
-                      style={styles.sheetInput}
-                    />
-                  </View>
-                </View>
-              ) : (
-                <>
-                  <View style={styles.chipRow}>
-                    {[
-                      { label: isZh ? '1分演示' : '1m Demo', val: '1' },
-                      { label: '30m', val: '30' },
-                      { label: '2h', val: '120' },
-                      { label: '12h', val: '720' },
-                      { label: '24h', val: '1440' },
-                    ].map((p) => {
-                      const sel = durationMinutes === p.val;
-                      return (
-                        <Pressable
-                          key={p.val}
-                          onPress={() => setDurationMinutes(p.val)}
+                        <Text
                           style={[
-                            styles.sheetChip,
-                            { backgroundColor: sel ? '#9A7055' : '#1B1512', borderColor: sel ? '#C99572' : '#2C231E' },
+                            styles.pillTagText,
+                            { color: item.status === 'emergency_broken' ? colors.danger : colors.success },
                           ]}
                         >
-                          <Text style={{ fontSize: 12, fontWeight: '700', color: sel ? '#FFFFFF' : '#C8B6A8' }}>
-                            {p.label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
+                          {item.status === 'emergency_broken' ? t.lock.emergencyUnlock : t.common.done}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+                      {formatDateTime(item.startedAt)} ·{' '}
+                      {formatReadableDuration((item.completedAt ?? item.endsAt) - item.startedAt, isZh)}
+                    </Text>
                   </View>
-                  <TextInput
-                    value={durationMinutes}
-                    onChangeText={(v) => setDurationMinutes(v.replace(/[^0-9]/g, ''))}
-                    keyboardType="numeric"
-                    placeholder={isZh ? '自定义分钟数' : 'Custom minutes'}
-                    placeholderTextColor="#7A6B60"
-                    style={styles.sheetInput}
-                  />
-                </>
-              )}
-
-              {/* 扩展玩法 Section (EXACT visual layout of screenshot 3) */}
-              <Text style={[styles.sheetSectionTitle, { marginTop: 4 }]}>
-                {isZh ? '扩展玩法' : 'Extensions'}
-              </Text>
-              <Text style={styles.sheetSectionSub}>
-                {isZh ? '只能现在选；开始之后就锁死了。（均 100% 本地离线运行）' : 'Locked in once started (100% offline).'}
-              </Text>
-
-              {/* 1. 每日轮盘 */}
-              <View style={styles.extOptionCard}>
-                <View style={[styles.extIconCircle, { backgroundColor: '#2F1B52' }]}>
-                  <Ionicons name="star-outline" size={20} color="#B488FF" />
+                  <Pressable onPress={() => deleteLockHistoryItem(item.id)} style={{ padding: 6 }}>
+                    <Ionicons name="trash-outline" size={18} color={colors.textMuted} />
+                  </Pressable>
                 </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.extCardTitle}>{isZh ? '每日轮盘' : 'Daily Wheel'}</Text>
-                  <Text style={styles.extCardDesc}>
-                    {isZh ? '每天转一次，可能加时也可能减时。' : 'Spin once a day for random time adjustment.'}
+              ))
+            )}
+          </View>
+        </LiquidGlass>
+      </View>
+
+      {/* ================= BOTTOM SHEET: 开始上锁 (EXACT MATCH TO SCREENSHOTS 1 & 3) ================= */}
+      <Modal visible={showStartSheet} transparent animationType="slide">
+        <View style={[styles.sheetBackdrop, { backgroundColor: colors.overlayBg }]}>
+          <LiquidGlass variant="sheet" style={styles.sheetOuter}>
+            <View style={styles.sheetInner}>
+              <View style={[styles.sheetHandle, { backgroundColor: colors.border }]} />
+              <View style={styles.sheetHeaderRow}>
+                <View style={{ width: 28 }} />
+                <View style={{ flex: 1, alignItems: 'center' }}>
+                  <Text style={[styles.sheetTitle, { color: colors.text }]}>
+                    {isZh ? '开始上锁' : 'Start Lock'}
+                  </Text>
+                  <Text style={[styles.sheetSubtitle, { color: colors.textMuted }]}>
+                    {isZh
+                      ? '时长和难度先定下来，锁上之后就改不了了。'
+                      : 'Duration and difficulty lock in once started.'}
                   </Text>
                 </View>
-                <Switch value={extDailyWheel} onValueChange={setExtDailyWheel} />
-              </View>
-
-              {/* 2. 定时查岗 */}
-              <View style={styles.extOptionCard}>
-                <View style={[styles.extIconCircle, { backgroundColor: '#222B16' }]}>
-                  <Ionicons name="timer-outline" size={20} color="#9CC355" />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.extCardTitle}>{isZh ? '定时查岗' : 'Timed Inspection'}</Text>
-                  <Text style={styles.extCardDesc}>
-                    {isZh ? `每 ${extInspectionHours} 小时拍照确认，漏一次加时 +30 分。` : `Photo check every ${extInspectionHours}h; +30m if missed.`}
-                  </Text>
-                </View>
-                <Switch value={extTimedInspection} onValueChange={setExtTimedInspection} />
-              </View>
-              {extTimedInspection ? (
-                <View style={styles.chipRow}>
-                  {['2', '4', '8', '12'].map((hr) => (
-                    <Pressable
-                      key={hr}
-                      onPress={() => setExtInspectionHours(hr)}
-                      style={[
-                        styles.sheetChip,
-                        { backgroundColor: extInspectionHours === hr ? '#3B4F22' : '#1B1512', borderColor: '#2C231E' },
-                      ]}
-                    >
-                      <Text style={{ fontSize: 11, color: '#D7E8B6', fontWeight: '700' }}>
-                        {isZh ? `每 ${hr} 小时` : `Every ${hr}h`}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              ) : null}
-
-              {/* 3. 清洁开锁 */}
-              <View style={styles.extOptionCard}>
-                <View style={[styles.extIconCircle, { backgroundColor: '#2D1D16' }]}>
-                  <Ionicons name="water-outline" size={20} color="#C98C66" />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.extCardTitle}>{isZh ? '清洁开锁' : 'Hygiene Opening'}</Text>
-                  <Text style={styles.extCardDesc}>
-                    {isZh ? '每天可以短暂开锁清洁 15 分钟（联动锁盒）。' : 'Allow 1 short 15m hygiene opening per day.'}
-                  </Text>
-                </View>
-                <Switch value={extHygieneOpening} onValueChange={setExtHygieneOpening} />
-              </View>
-
-              {/* 4. 隐藏时间 */}
-              <View style={styles.extOptionCard}>
-                <View style={[styles.extIconCircle, { backgroundColor: '#2D1C13' }]}>
-                  <Ionicons name="eye-off-outline" size={20} color="#CC8558" />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.extCardTitle}>{isZh ? '隐藏时间' : 'Hide Remaining Time'}</Text>
-                  <Text style={styles.extCardDesc}>
-                    {isZh ? '锁定期间看不到剩余时长。' : 'Hide countdown until lock expires.'}
-                  </Text>
-                </View>
-                <Switch value={hideRemainingTime} onValueChange={setHideRemainingTime} />
-              </View>
-
-              {/* 5. 本地任务扭蛋 */}
-              <View style={styles.extOptionCard}>
-                <View style={[styles.extIconCircle, { backgroundColor: '#332211' }]}>
-                  <Ionicons name="gift-outline" size={20} color="#E0A33F" />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.extCardTitle}>{isZh ? '任务扭蛋（本地版）' : 'Local Task Gacha'}</Text>
-                  <Text style={styles.extCardDesc}>
-                    {isZh ? '随机抽本地自律任务，完成减时，没完成加时。' : 'Draw offline tasks: complete to reduce time, fail adds time.'}
-                  </Text>
-                </View>
-                <Switch value={extTaskGacha} onValueChange={setExtTaskGacha} />
-              </View>
-
-              {/* 6. 单调时钟防改时间（始终开启） */}
-              <View style={[styles.extOptionCard, { borderColor: '#3C5947' }]}>
-                <View style={[styles.extIconCircle, { backgroundColor: '#163024' }]}>
-                  <Ionicons name="shield-checkmark-outline" size={20} color="#62CE9B" />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.extCardTitle}>{isZh ? '单调时钟防改时间' : 'Monotonic Clock Anti-Tamper'}</Text>
-                  <Text style={styles.extCardDesc}>
-                    {isZh ? '本地 SystemUptime 单调校验，调快系统时间无效。' : 'Offline monotonic uptime verification blocks clock jumps.'}
-                  </Text>
-                </View>
-                <Text style={{ fontSize: 11, fontWeight: '700', color: '#62CE9B' }}>
-                  {isZh ? '已开启' : 'ON'}
-                </Text>
-              </View>
-
-              {/* Optional Sealed Vault + BLE Binding */}
-              <Text style={[styles.sheetSectionTitle, { marginTop: 6 }]}>
-                {isZh ? '密码箱封印 & 蓝牙锁盒联动（可选）' : 'Sealed Vault & BLE LockBox (Optional)'}
-              </Text>
-              <View style={styles.chipRow}>
-                {(
-                  [
-                    { id: 'combination', label: t.lock.sealedKindCombo },
-                    { id: 'note', label: t.lock.sealedKindNote },
-                    { id: 'photo', label: t.lock.sealedKindPhoto },
-                  ] as const
-                ).map((k) => {
-                  const sel = sealKind === k.id;
-                  return (
-                    <Pressable
-                      key={k.id}
-                      onPress={() => setSealKind(k.id)}
-                      style={[
-                        styles.sheetChip,
-                        { backgroundColor: sel ? '#9A7055' : '#1B1512', borderColor: sel ? '#C99572' : '#2C231E' },
-                      ]}
-                    >
-                      <Text style={{ fontSize: 11, fontWeight: '700', color: sel ? '#FFFFFF' : '#C8B6A8' }}>
-                        {k.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              {sealKind === 'photo' ? (
-                <Pressable
-                  onPress={async () => {
-                    const uri = await pickLocalImageDataUri();
-                    if (uri) setSealPhotoUri(uri);
-                  }}
-                  style={styles.sheetPhotoBtn}
-                >
-                  <Ionicons name="image-outline" size={16} color="#D8A684" />
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#D8A684' }}>
-                    {sealPhotoUri ? t.lock.sealPhotoSelected : t.lock.pickSealPhoto}
-                  </Text>
+                <Pressable onPress={() => setShowStartSheet(false)} style={{ padding: 4 }}>
+                  <Ionicons name="close" size={22} color={colors.textMuted} />
                 </Pressable>
-              ) : (
-                <TextInput
-                  value={sealValue}
-                  onChangeText={setSealValue}
-                  placeholder={t.lock.sealedPlaceholder}
-                  placeholderTextColor="#7A6B60"
-                  secureTextEntry={sealKind === 'combination'}
-                  style={styles.sheetInput}
-                />
-              )}
+              </View>
 
-              {connectedDevices.length > 0 ? (
-                <View style={styles.chipRow}>
+              <ScrollView style={styles.sheetScroll} contentContainerStyle={{ paddingBottom: 20, gap: 12 }}>
+                {/* 1. Dual-Arc Interactive Duration & Difficulty Dial (Screenshot 1!) */}
+                <DualArcLockDial
+                  durationMinutes={durationMinutes}
+                  onChangeDurationMinutes={setDurationMinutes}
+                  difficulty={difficulty}
+                  onChangeDifficulty={setDifficulty}
+                  onOpenCustomDuration={() => {
+                    setCustomDays(String(Math.floor(durationMinutes / 1440)));
+                    setCustomHours(String(Math.floor((durationMinutes % 1440) / 60)));
+                    setCustomMins(String(durationMinutes % 60));
+                    setShowCustomDurModal(true);
+                  }}
+                />
+
+                {/* 2. 谁拿钥匙 (Screenshot 1) */}
+                <Text style={[styles.sheetSectionTitle, { color: colors.text }]}>
+                  {isZh ? '谁拿钥匙' : 'Who Holds the Key'}
+                </Text>
+                <View style={styles.twoCol}>
                   <Pressable
-                    onPress={() => setSelectedBleId(undefined)}
+                    onPress={() => setKeyHolder('self')}
                     style={[
-                      styles.sheetChip,
-                      { backgroundColor: !selectedBleId ? '#9A7055' : '#1B1512', borderColor: '#2C231E' },
+                      styles.selectCard,
+                      {
+                        backgroundColor: keyHolder === 'self' ? colors.primarySoft : colors.surface,
+                        borderColor: keyHolder === 'self' ? colors.primary : colors.border,
+                      },
                     ]}
                   >
-                    <Text style={{ fontSize: 11, color: '#FFFFFF' }}>{isZh ? '不绑定锁盒' : 'No BLE'}</Text>
+                    <Ionicons
+                      name="lock-closed-outline"
+                      size={20}
+                      color={keyHolder === 'self' ? colors.primary : colors.textMuted}
+                    />
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: '700',
+                        color: keyHolder === 'self' ? colors.primary : colors.text,
+                      }}
+                    >
+                      {isZh ? '自锁' : 'Self Lock'}
+                    </Text>
                   </Pressable>
-                  {connectedDevices.map((d) => {
-                    const sel = selectedBleId === d.id;
+
+                  <Pressable
+                    onPress={() => setKeyHolder('blind_vault')}
+                    style={[
+                      styles.selectCard,
+                      {
+                        backgroundColor: keyHolder === 'blind_vault' ? colors.primarySoft : colors.surface,
+                        borderColor: keyHolder === 'blind_vault' ? colors.primary : colors.border,
+                      },
+                    ]}
+                  >
+                    <Ionicons
+                      name="key-outline"
+                      size={20}
+                      color={keyHolder === 'blind_vault' ? colors.primary : colors.textMuted}
+                    />
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: '700',
+                        color: keyHolder === 'blind_vault' ? colors.primary : colors.text,
+                      }}
+                    >
+                      {isZh ? '盲设密码封存' : 'Blind AES Vault'}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <Text style={{ fontSize: 12, color: colors.textMuted }}>
+                  {keyHolder === 'self'
+                    ? isZh
+                      ? '钥匙在自己手上，说到就要做到。'
+                      : 'Self-managed discipline lock.'
+                    : isZh
+                      ? `已随机生成实体密码锁码「${blindCode}」，拨好后点上锁将用 AES-256-GCM 加密封存。`
+                      : `Generated code ${blindCode} — will be sealed via AES-256-GCM.`}
+                </Text>
+
+                {keyHolder === 'blind_vault' ? (
+                  <View style={[styles.inlineBox, { backgroundColor: colors.surfaceAlt, borderColor: colors.border }]}>
+                    <TextInput
+                      value={blindCode}
+                      onChangeText={setBlindCode}
+                      placeholder={isZh ? '4~6位密码' : 'Combination'}
+                      placeholderTextColor={colors.textMuted}
+                      style={[styles.inlineInput, { color: colors.text }]}
+                    />
+                    <Pressable
+                      onPress={() => setBlindCode(randomFourDigitCode())}
+                      style={[styles.inlinePillBtn, { backgroundColor: colors.primary }]}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: '#FFFFFF' }}>
+                        {isZh ? '随机换一组' : 'Shuffle'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+
+                {/* 3. 钥匙放哪 (Screenshots 1 & 3!) */}
+                <Text style={[styles.sheetSectionTitle, { color: colors.text }]}>
+                  {isZh ? '钥匙放哪' : 'Where is the Key'}
+                </Text>
+                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: -6 }}>
+                  {isZh
+                    ? '只凭自觉，拍下密码锁盒，或者交给蓝牙锁盒。'
+                    : 'Honor system, photo vault, or Bluetooth lock box.'}
+                </Text>
+
+                <View style={styles.threeCol}>
+                  {(
+                    [
+                      { id: 'none', icon: 'key-outline', label: isZh ? '不用锁盒' : 'None' },
+                      { id: 'photo_box', icon: 'camera-outline', label: isZh ? '拍照锁盒' : 'Photo Box' },
+                      { id: 'ble_box', icon: 'bluetooth', label: isZh ? '蓝牙锁盒' : 'BLE Box' },
+                    ] as const
+                  ).map((item) => {
+                    const active = keyStorage === item.id;
                     return (
                       <Pressable
-                        key={d.id}
-                        onPress={() => setSelectedBleId(d.id)}
+                        key={item.id}
+                        onPress={() => setKeyStorage(item.id)}
                         style={[
-                          styles.sheetChip,
-                          { backgroundColor: sel ? '#9A7055' : '#1B1512', borderColor: sel ? '#C99572' : '#2C231E' },
+                          styles.selectCard,
+                          {
+                            backgroundColor: active ? colors.primarySoft : colors.surface,
+                            borderColor: active ? colors.primary : colors.border,
+                          },
                         ]}
                       >
-                        <Text style={{ fontSize: 11, color: '#FFFFFF', fontWeight: '700' }}>
-                          {d.name}
+                        <Ionicons
+                          name={item.icon}
+                          size={20}
+                          color={active ? colors.primary : colors.textMuted}
+                        />
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight: '700',
+                            color: active ? colors.primary : colors.text,
+                          }}
+                        >
+                          {item.label}
                         </Text>
                       </Pressable>
                     );
                   })}
                 </View>
+
+                {/* Photo Lockbox Selector */}
+                {keyStorage === 'photo_box' ? (
+                  <Pressable
+                    onPress={async () => {
+                      const uri = await pickLocalImageDataUri();
+                      if (uri) setSealPhotoUri(uri);
+                    }}
+                    style={[styles.bleBannerCard, { backgroundColor: colors.primarySoft, borderColor: colors.primary }]}
+                  >
+                    <Ionicons name="camera-outline" size={20} color={colors.primary} />
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary, flex: 1 }}>
+                      {sealPhotoUri
+                        ? isZh
+                          ? '已选择锁盒/密码照片（将以 AES-256-GCM 封存）'
+                          : 'Photo ready for AES-256-GCM sealing'
+                        : isZh
+                          ? '点击拍摄 / 选择密码锁盒照片封存'
+                          : 'Tap to pick / capture lockbox photo'}
+                    </Text>
+                  </Pressable>
+                ) : null}
+
+                {/* Bluetooth LockBox Inline Card (EXACT MATCH TO SCREENSHOT 3!) */}
+                {keyStorage === 'ble_box' ? (
+                  <View
+                    style={[
+                      styles.bleBannerCard,
+                      {
+                        backgroundColor: selectedBleDevice ? colors.successSoft : colors.primarySoft,
+                        borderColor: selectedBleDevice ? colors.success : colors.primary,
+                      },
+                    ]}
+                  >
+                    <Ionicons
+                      name="bluetooth"
+                      size={20}
+                      color={selectedBleDevice ? colors.success : colors.primary}
+                    />
+                    <View style={{ flex: 1 }}>
+                      {selectedBleDevice ? (
+                        <>
+                          <Text style={{ fontSize: 13, fontWeight: '800', color: colors.text }}>
+                            {isZh ? `已绑定：${selectedBleDevice.name}` : `Bound: ${selectedBleDevice.name}`}
+                          </Text>
+                          <Text style={{ fontSize: 11, color: colors.textSecondary, marginTop: 2 }}>
+                            {isZh
+                              ? `电量 ${selectedBleDevice.battery}% · 到期自动下发 ${selectedBleDevice.protocol?.unlockHex ?? '01 06'} 开锁`
+                              : `Battery ${selectedBleDevice.battery}% · Sends ${selectedBleDevice.protocol?.unlockHex ?? '01 06'} on unlock`}
+                          </Text>
+                        </>
+                      ) : (
+                        <Text style={{ fontSize: 12, color: colors.textSecondary, lineHeight: 18 }}>
+                          {isZh
+                            ? '由 App 打开的锁盒。扫描附近的设备，认出是哪家的再绑定。目前支持困兽科技 KS-CB-Trapped、通用 FFE0/FEE7/8AC0 锁盒。'
+                            : 'App-opened lockbox. Scan nearby devices to bind (supports Kunshou KS-CB-Trapped & standard BLE boxes).'}
+                        </Text>
+                      )}
+                    </View>
+                    <Pressable
+                      onPress={() => setShowBleModal(true)}
+                      style={[
+                        styles.connectPillBtn,
+                        { backgroundColor: selectedBleDevice ? colors.success : colors.primary },
+                      ]}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#FFFFFF' }}>
+                        {selectedBleDevice ? (isZh ? '更换' : 'Change') : isZh ? '连接锁盒' : 'Connect'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+
+                {/* 4. 扩展玩法 */}
+                <Text style={[styles.sheetSectionTitle, { color: colors.text, marginTop: 4 }]}>
+                  {isZh ? '扩展玩法' : 'Extensions'}
+                </Text>
+                <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: -6 }}>
+                  {isZh ? '只能现在选；开始之后就锁死了。（均纯本地离线运行）' : 'Locked in once started (100% offline).'}
+                </Text>
+
+                {[
+                  {
+                    icon: 'star-outline' as const,
+                    bg: 'rgba(124, 58, 237, 0.14)',
+                    fg: '#7C3AED',
+                    title: isZh ? '每日轮盘' : 'Daily Wheel',
+                    desc: isZh ? '每天转一次，可能加时也可能减时。' : 'Spin once daily for +/- time.',
+                    val: extDailyWheel,
+                    set: setExtDailyWheel,
+                  },
+                  {
+                    icon: 'timer-outline' as const,
+                    bg: colors.successSoft,
+                    fg: colors.success,
+                    title: isZh ? '定时查岗' : 'Timed Inspection',
+                    desc: isZh ? `每 ${extInspectionHours} 小时拍照确认，漏一次加时 +30 分。` : `Photo check every ${extInspectionHours}h.`,
+                    val: extTimedInspection,
+                    set: setExtTimedInspection,
+                  },
+                  {
+                    icon: 'water-outline' as const,
+                    bg: colors.accentSoft,
+                    fg: colors.accent,
+                    title: isZh ? '清洁开锁' : 'Hygiene Opening',
+                    desc: isZh ? '每天可以短暂开锁清洁 15 分钟。' : 'Short 15m daily hygiene opening.',
+                    val: extHygieneOpening,
+                    set: setExtHygieneOpening,
+                  },
+                  {
+                    icon: 'eye-off-outline' as const,
+                    bg: colors.primarySoft,
+                    fg: colors.primary,
+                    title: isZh ? '隐藏时间' : 'Hide Time',
+                    desc: isZh ? '锁定期间看不到剩余时长。' : 'Hide countdown until ready.',
+                    val: hideRemainingTime,
+                    set: setHideRemainingTime,
+                  },
+                  {
+                    icon: 'gift-outline' as const,
+                    bg: colors.warningSoft,
+                    fg: colors.warning,
+                    title: isZh ? '任务扭蛋（本地版）' : 'Local Task Gacha',
+                    desc: isZh ? '随机抽本地自律任务，完成减时，超时加时。' : 'Offline tasks for time rewards.',
+                    val: extTaskGacha,
+                    set: setExtTaskGacha,
+                  },
+                ].map((ext) => (
+                  <View
+                    key={ext.title}
+                    style={[styles.extOptionCard, { backgroundColor: colors.surface, borderColor: colors.border }]}
+                  >
+                    <View style={[styles.extIconCircle, { backgroundColor: ext.bg }]}>
+                      <Ionicons name={ext.icon} size={20} color={ext.fg} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.extTitle, { color: colors.text }]}>{ext.title}</Text>
+                      <Text style={[styles.extDesc, { color: colors.textMuted }]}>{ext.desc}</Text>
+                    </View>
+                    <Switch value={ext.val} onValueChange={ext.set} />
+                  </View>
+                ))}
+
+                {extTimedInspection ? (
+                  <View style={styles.chipRow}>
+                    {['2', '4', '8', '12'].map((hr) => (
+                      <Pressable
+                        key={hr}
+                        onPress={() => setExtInspectionHours(hr)}
+                        style={[
+                          styles.sheetChip,
+                          {
+                            backgroundColor: extInspectionHours === hr ? colors.primary : colors.surfaceAlt,
+                            borderColor: colors.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: '700',
+                            color: extInspectionHours === hr ? '#FFFFFF' : colors.textSecondary,
+                          }}
+                        >
+                          {isZh ? `每 ${hr} 小时` : `Every ${hr}h`}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                ) : null}
+
+                {/* Always-on Monotonic Clock Shield Card */}
+                <View
+                  style={[
+                    styles.extOptionCard,
+                    { backgroundColor: colors.successSoft, borderColor: colors.success },
+                  ]}
+                >
+                  <View style={[styles.extIconCircle, { backgroundColor: 'rgba(16, 158, 107, 0.18)' }]}>
+                    <Ionicons name="shield-checkmark-outline" size={20} color={colors.success} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.extTitle, { color: colors.text }]}>
+                      {isZh ? '单调时钟防改时间' : 'Monotonic Clock Anti-Tamper'}
+                    </Text>
+                    <Text style={[styles.extDesc, { color: colors.textSecondary }]}>
+                      {isZh ? '本地 SystemUptime 校验，手动调快系统时间无效。' : 'Blocks device clock manipulation offline.'}
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: colors.success }}>ON</Text>
+                </View>
+              </ScrollView>
+
+              {bleRequiredButMissing ? (
+                <Text style={{ fontSize: 12, color: colors.primary, textAlign: 'center', fontWeight: '600', marginTop: 6 }}>
+                  {isZh ? '请先扫描并绑定蓝牙锁盒。' : 'Please scan and bind a Bluetooth lock box first.'}
+                </Text>
               ) : null}
 
-              <View style={styles.switchRow}>
-                <Text style={{ fontSize: 12, color: '#C8B6A8' }}>{t.lock.disallowSubToggle}</Text>
-                <Switch value={disallowSubTime} onValueChange={setDisallowSubTime} />
-              </View>
-              <View style={styles.switchRow}>
-                <Text style={{ fontSize: 12, color: '#C8B6A8' }}>{t.lock.allowEmergencyToggle}</Text>
-                <Switch value={allowEmergencyUnlock} onValueChange={setAllowEmergencyUnlock} />
-              </View>
-            </ScrollView>
-
-            {/* Full-width Warm Cocoa Submit Button ("上锁" matching screenshot 3) */}
-            <Pressable
-              disabled={creating}
-              onPress={() => void handleStartLock()}
-              style={styles.sheetSubmitBtn}
-            >
-              <Text style={styles.sheetSubmitText}>{isZh ? '上锁' : 'Lock Now'}</Text>
-            </Pressable>
-          </View>
+              <Pressable
+                disabled={creating || bleRequiredButMissing}
+                onPress={() => void handleStartLock()}
+                style={[
+                  styles.sheetSubmitBtn,
+                  {
+                    backgroundColor: colors.primary,
+                    opacity: creating || bleRequiredButMissing ? 0.45 : 1,
+                  },
+                ]}
+              >
+                <Text style={styles.sheetSubmitText}>{isZh ? '上锁' : 'Lock Now'}</Text>
+              </Pressable>
+            </View>
+          </LiquidGlass>
         </View>
       </Modal>
 
-      {/* ================= EXTENSIONS OVERVIEW SHEET (MATCHING SCREENSHOT 2) ================= */}
-      <Modal visible={showExtensionsPreview} transparent animationType="slide">
-        <View style={styles.sheetBackdrop}>
-          <View style={[styles.sheetContainer, { backgroundColor: '#100D0B', borderColor: '#27201C' }]}>
-            <View style={styles.sheetHandle} />
-            <View style={styles.sheetHeaderRow}>
-              <View style={{ width: 28 }} />
-              <View style={{ flex: 1, alignItems: 'center' }}>
-                <Text style={styles.sheetTitle}>{isZh ? '扩展玩法' : 'Extensions'}</Text>
-                <Text style={styles.sheetSubtitle}>
-                  {isZh ? '创建上锁时设定；锁起来之后就改不了了。' : 'Configured at lock creation; immutable while locked.'}
-                </Text>
+      {/* Inline Bluetooth LockBox Connect Modal */}
+      <BleConnectModal
+        visible={showBleModal}
+        selectedDeviceId={selectedBleId}
+        onSelectDevice={(dev) => setSelectedBleId(dev.id)}
+        onClose={() => setShowBleModal(false)}
+      />
+
+      {/* Custom Duration Modal ("点此自定义") */}
+      <Modal visible={showCustomDurModal} transparent animationType="fade">
+        <View style={[styles.modalOverlay, { backgroundColor: colors.overlayBg }]}>
+          <LiquidGlass variant="sheet" style={styles.modalGlass}>
+            <View style={{ padding: 20, gap: 10 }}>
+              <Text style={[styles.cardTitle, { color: colors.text }]}>
+                {isZh ? '自定义初始时长' : 'Custom Initial Duration'}
+              </Text>
+              <View style={styles.threeCol}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 11, color: colors.textMuted, marginBottom: 4 }}>
+                    {isZh ? '天' : 'Days'}
+                  </Text>
+                  <TextInput
+                    value={customDays}
+                    onChangeText={(v) => setCustomDays(v.replace(/[^0-9]/g, ''))}
+                    keyboardType="numeric"
+                    style={[styles.modalInput, { backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text }]}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 11, color: colors.textMuted, marginBottom: 4 }}>
+                    {isZh ? '小时' : 'Hours'}
+                  </Text>
+                  <TextInput
+                    value={customHours}
+                    onChangeText={(v) => setCustomHours(v.replace(/[^0-9]/g, ''))}
+                    keyboardType="numeric"
+                    style={[styles.modalInput, { backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text }]}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 11, color: colors.textMuted, marginBottom: 4 }}>
+                    {isZh ? '分钟' : 'Mins'}
+                  </Text>
+                  <TextInput
+                    value={customMins}
+                    onChangeText={(v) => setCustomMins(v.replace(/[^0-9]/g, ''))}
+                    keyboardType="numeric"
+                    style={[styles.modalInput, { backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text }]}
+                  />
+                </View>
               </View>
-              <Pressable onPress={() => setShowExtensionsPreview(false)} style={{ padding: 4 }}>
-                <Ionicons name="close" size={22} color="#8F7D70" />
-              </Pressable>
+              <View style={styles.modalActions}>
+                <Pressable onPress={() => setShowCustomDurModal(false)} style={[styles.modalBtn, { backgroundColor: colors.surfaceAlt }]}>
+                  <Text style={{ color: colors.text, fontWeight: '600' }}>{t.common.cancel}</Text>
+                </Pressable>
+                <Pressable onPress={handleApplyCustomDuration} style={[styles.modalBtn, { backgroundColor: colors.primary }]}>
+                  <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>{t.common.confirm}</Text>
+                </Pressable>
+              </View>
             </View>
-            <ScrollView style={styles.sheetScroll} contentContainerStyle={{ gap: 10, paddingBottom: 16 }}>
-              {[
-                {
-                  icon: 'star-outline' as const,
-                  bg: '#2F1B52',
-                  fg: '#B488FF',
-                  title: isZh ? '每日轮盘' : 'Daily Wheel',
-                  desc: isZh ? '每天转一次，可能加时也可能减时。' : 'Spin once daily for +/- time.',
-                  active: activeLock ? Boolean(activeLock.extensions?.dailyWheel.enabled) : extDailyWheel,
-                },
-                {
-                  icon: 'timer-outline' as const,
-                  bg: '#222B16',
-                  fg: '#9CC355',
-                  title: isZh ? '定时查岗' : 'Timed Inspection',
-                  desc: isZh ? '按时拍照确认，漏一次加时。' : 'Photo check on schedule; penalty if missed.',
-                  active: activeLock ? Boolean(activeLock.extensions?.timedInspection.enabled) : extTimedInspection,
-                },
-                {
-                  icon: 'water-outline' as const,
-                  bg: '#2D1D16',
-                  fg: '#C98C66',
-                  title: isZh ? '清洁开锁' : 'Hygiene Opening',
-                  desc: isZh ? '每天可以短暂开锁清洁。' : 'Short daily hygiene opening.',
-                  active: activeLock ? Boolean(activeLock.extensions?.hygieneOpening.enabled) : extHygieneOpening,
-                },
-                {
-                  icon: 'eye-off-outline' as const,
-                  bg: '#2D1C13',
-                  fg: '#CC8558',
-                  title: isZh ? '隐藏时间' : 'Hide Time',
-                  desc: isZh ? '锁定期间看不到剩余时长。' : 'Countdown hidden until ready.',
-                  active: activeLock ? activeLock.hideRemainingTime : hideRemainingTime,
-                },
-                {
-                  icon: 'gift-outline' as const,
-                  bg: '#332211',
-                  fg: '#E0A33F',
-                  title: isZh ? '任务扭蛋（本地版）' : 'Local Task Gacha',
-                  desc: isZh ? '离线抽取自律任务，完成减时，超时加时。' : 'Draw offline tasks for time rewards/penalties.',
-                  active: activeLock ? Boolean(activeLock.extensions?.taskGacha.enabled) : extTaskGacha,
-                },
-                {
-                  icon: 'shield-checkmark-outline' as const,
-                  bg: '#163024',
-                  fg: '#62CE9B',
-                  title: isZh ? '单调时钟防改时间' : 'Monotonic Clock Guard',
-                  desc: isZh ? '本地防手动调快系统时间绕过倒计时。' : 'Prevents system clock tampering offline.',
-                  active: true,
-                },
-              ].map((item) => (
-                <View key={item.title} style={styles.extOptionCard}>
-                  <View style={[styles.extIconCircle, { backgroundColor: item.bg }]}>
-                    <Ionicons name={item.icon} size={20} color={item.fg} />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.extCardTitle}>{item.title}</Text>
-                    <Text style={styles.extCardDesc}>{item.desc}</Text>
-                  </View>
-                  <Text style={{ fontSize: 11, fontWeight: '700', color: item.active ? '#62CE9B' : '#6A5B50' }}>
-                    {item.active ? (isZh ? '启用' : 'ON') : isZh ? '关闭' : 'OFF'}
+          </LiquidGlass>
+        </View>
+      </Modal>
+
+      {/* Extensions Overview Sheet */}
+      <Modal visible={showExtensionsPreview} transparent animationType="slide">
+        <View style={[styles.sheetBackdrop, { backgroundColor: colors.overlayBg }]}>
+          <LiquidGlass variant="sheet" style={styles.sheetOuter}>
+            <View style={styles.sheetInner}>
+              <View style={[styles.sheetHandle, { backgroundColor: colors.border }]} />
+              <View style={styles.sheetHeaderRow}>
+                <View style={{ width: 28 }} />
+                <View style={{ flex: 1, alignItems: 'center' }}>
+                  <Text style={[styles.sheetTitle, { color: colors.text }]}>{isZh ? '扩展玩法' : 'Extensions'}</Text>
+                  <Text style={[styles.sheetSubtitle, { color: colors.textMuted }]}>
+                    {isZh ? '创建上锁时设定；锁起来之后就改不了了。' : 'Configured at lock creation.'}
                   </Text>
                 </View>
-              ))}
-            </ScrollView>
-          </View>
+                <Pressable onPress={() => setShowExtensionsPreview(false)} style={{ padding: 4 }}>
+                  <Ionicons name="close" size={22} color={colors.textMuted} />
+                </Pressable>
+              </View>
+              <ScrollView style={styles.sheetScroll} contentContainerStyle={{ gap: 10, paddingBottom: 16 }}>
+                {[
+                  { icon: 'star-outline' as const, bg: 'rgba(124,58,237,0.14)', fg: '#7C3AED', title: '每日轮盘', desc: '每天转一次，可能加时也可能减时。', on: activeLock ? Boolean(activeLock.extensions?.dailyWheel.enabled) : extDailyWheel },
+                  { icon: 'timer-outline' as const, bg: colors.successSoft, fg: colors.success, title: '定时查岗', desc: '按时拍照确认，漏一次加时。', on: activeLock ? Boolean(activeLock.extensions?.timedInspection.enabled) : extTimedInspection },
+                  { icon: 'water-outline' as const, bg: colors.accentSoft, fg: colors.accent, title: '清洁开锁', desc: '每天可以短暂开锁清洁。', on: activeLock ? Boolean(activeLock.extensions?.hygieneOpening.enabled) : extHygieneOpening },
+                  { icon: 'eye-off-outline' as const, bg: colors.primarySoft, fg: colors.primary, title: '隐藏时间', desc: '锁定期间看不到剩余时长。', on: activeLock ? activeLock.hideRemainingTime : hideRemainingTime },
+                  { icon: 'gift-outline' as const, bg: colors.warningSoft, fg: colors.warning, title: '任务扭蛋（本地版）', desc: '离线抽取自律任务，完成减时，超时加时。', on: activeLock ? Boolean(activeLock.extensions?.taskGacha.enabled) : extTaskGacha },
+                  { icon: 'shield-checkmark-outline' as const, bg: colors.successSoft, fg: colors.success, title: '单调时钟防改时间', desc: '本地防调快系统时间绕过倒计时。', on: true },
+                ].map((item) => (
+                  <View key={item.title} style={[styles.extOptionCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                    <View style={[styles.extIconCircle, { backgroundColor: item.bg }]}>
+                      <Ionicons name={item.icon} size={20} color={item.fg} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.extTitle, { color: colors.text }]}>{item.title}</Text>
+                      <Text style={[styles.extDesc, { color: colors.textMuted }]}>{item.desc}</Text>
+                    </View>
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: item.on ? colors.success : colors.textMuted }}>
+                      {item.on ? 'ON' : 'OFF'}
+                    </Text>
+                  </View>
+                ))}
+              </ScrollView>
+            </View>
+          </LiquidGlass>
         </View>
       </Modal>
 
       {/* Weekly Goal Modal */}
       <Modal visible={showGoalModal} transparent animationType="fade">
         <View style={[styles.modalOverlay, { backgroundColor: colors.overlayBg }]}>
-          <View style={[styles.modalCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-            <Text style={[styles.cardTitle, { color: colors.text, marginBottom: 8 }]}>
-              {isZh ? '设定每周锁定目标（小时）' : 'Weekly Lock Goal (Hours)'}
-            </Text>
-            <TextInput
-              value={goalInput}
-              onChangeText={(v) => setGoalInput(v.replace(/[^0-9]/g, ''))}
-              keyboardType="numeric"
-              placeholder="24"
-              placeholderTextColor={colors.textMuted}
-              style={styles.sheetInput}
-            />
-            <View style={styles.modalActions}>
-              <Pressable onPress={() => setShowGoalModal(false)} style={[styles.modalBtn, { backgroundColor: colors.surfaceAlt }]}>
-                <Text style={{ color: colors.text, fontWeight: '600' }}>{t.common.cancel}</Text>
-              </Pressable>
-              <Pressable onPress={handleSaveGoal} style={[styles.modalBtn, { backgroundColor: colors.primary }]}>
-                <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>{t.common.save}</Text>
-              </Pressable>
+          <LiquidGlass variant="sheet" style={styles.modalGlass}>
+            <View style={{ padding: 20, gap: 10 }}>
+              <Text style={[styles.cardTitle, { color: colors.text }]}>
+                {isZh ? '设定每周锁定目标（小时）' : 'Weekly Lock Goal (Hours)'}
+              </Text>
+              <TextInput
+                value={goalInput}
+                onChangeText={(v) => setGoalInput(v.replace(/[^0-9]/g, ''))}
+                keyboardType="numeric"
+                style={[styles.modalInput, { backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text }]}
+              />
+              <View style={styles.modalActions}>
+                <Pressable onPress={() => setShowGoalModal(false)} style={[styles.modalBtn, { backgroundColor: colors.surfaceAlt }]}>
+                  <Text style={{ color: colors.text, fontWeight: '600' }}>{t.common.cancel}</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    updateSettings({ weeklyGoalHours: Math.max(0, Math.min(168, Number(goalInput) || 0)) });
+                    setShowGoalModal(false);
+                  }}
+                  style={[styles.modalBtn, { backgroundColor: colors.primary }]}
+                >
+                  <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>{t.common.save}</Text>
+                </Pressable>
+              </View>
             </View>
-          </View>
+          </LiquidGlass>
         </View>
       </Modal>
 
       {/* Check-in / Timed Inspection Modal */}
       <Modal visible={showCheckInModal} transparent animationType="fade">
         <View style={[styles.modalOverlay, { backgroundColor: colors.overlayBg }]}>
-          <View style={[styles.modalCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-            <Text style={[styles.cardTitle, { color: colors.text, marginBottom: 10 }]}>
-              {checkInForInspection ? (isZh ? '定时查岗拍照确认' : 'Timed Inspection Photo') : t.lock.checkIn}
-            </Text>
-            <TextInput
-              value={checkInNote}
-              onChangeText={setCheckInNote}
-              placeholder={t.lock.checkInNotePlaceholder}
-              placeholderTextColor={colors.textMuted}
-              multiline
-              style={[styles.sheetInput, { minHeight: 70 }]}
-            />
-            <Pressable
-              onPress={async () => {
-                const uri = await pickLocalImageDataUri();
-                if (uri) setCheckInPhoto(uri);
-              }}
-              style={styles.sheetPhotoBtn}
-            >
-              <Ionicons name="camera-outline" size={18} color="#D8A684" />
-              <Text style={{ fontSize: 12, fontWeight: '700', color: '#D8A684' }}>
-                {checkInPhoto ? '✓ ' + t.lock.checkInPickPhoto : t.lock.checkInPickPhoto}
+          <LiquidGlass variant="sheet" style={styles.modalGlass}>
+            <View style={{ padding: 20, gap: 10 }}>
+              <Text style={[styles.cardTitle, { color: colors.text }]}>
+                {checkInForInspection ? (isZh ? '定时查岗拍照确认' : 'Timed Inspection Photo') : t.lock.checkIn}
               </Text>
-            </Pressable>
-            {checkInPhoto ? <Image source={{ uri: checkInPhoto }} style={styles.previewImg} /> : null}
-            <View style={styles.modalActions}>
-              <Pressable onPress={() => setShowCheckInModal(false)} style={[styles.modalBtn, { backgroundColor: colors.surfaceAlt }]}>
-                <Text style={{ color: colors.text, fontWeight: '600' }}>{t.common.cancel}</Text>
+              <TextInput
+                value={checkInNote}
+                onChangeText={setCheckInNote}
+                placeholder={t.lock.checkInNotePlaceholder}
+                placeholderTextColor={colors.textMuted}
+                multiline
+                style={[styles.modalInput, { minHeight: 70, backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text }]}
+              />
+              <Pressable
+                onPress={async () => {
+                  const uri = await pickLocalImageDataUri();
+                  if (uri) setCheckInPhoto(uri);
+                }}
+                style={[styles.bleBannerCard, { backgroundColor: colors.primarySoft, borderColor: colors.primary }]}
+              >
+                <Ionicons name="camera-outline" size={18} color={colors.primary} />
+                <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary }}>
+                  {checkInPhoto ? '✓ ' + t.lock.checkInPickPhoto : t.lock.checkInPickPhoto}
+                </Text>
               </Pressable>
-              <Pressable onPress={handleCheckInSubmit} style={[styles.modalBtn, { backgroundColor: colors.primary }]}>
-                <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>{t.lock.checkInSubmit}</Text>
-              </Pressable>
+              {checkInPhoto ? <Image source={{ uri: checkInPhoto }} style={styles.previewImg} /> : null}
+              <View style={styles.modalActions}>
+                <Pressable onPress={() => setShowCheckInModal(false)} style={[styles.modalBtn, { backgroundColor: colors.surfaceAlt }]}>
+                  <Text style={{ color: colors.text, fontWeight: '600' }}>{t.common.cancel}</Text>
+                </Pressable>
+                <Pressable onPress={handleCheckInSubmit} style={[styles.modalBtn, { backgroundColor: colors.primary }]}>
+                  <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>{t.lock.checkInSubmit}</Text>
+                </Pressable>
+              </View>
             </View>
-          </View>
+          </LiquidGlass>
         </View>
       </Modal>
 
-      {/* Emergency Break-Glass Confirm Modal */}
+      {/* Emergency Confirm Modal */}
       <Modal visible={showEmergencyModal} transparent animationType="fade">
         <View style={[styles.modalOverlay, { backgroundColor: colors.overlayBg }]}>
-          <View style={[styles.modalCard, { backgroundColor: colors.surface, borderColor: colors.danger }]}>
-            <Ionicons name="warning" size={34} color={colors.danger} style={{ alignSelf: 'center', marginBottom: 8 }} />
-            <Text style={[styles.cardTitle, { color: colors.danger, textAlign: 'center' }]}>
-              {t.lock.emergencyUnlock}
-            </Text>
-            <Text style={{ fontSize: 12, color: colors.textSecondary, textAlign: 'center', marginVertical: 12 }}>
-              {t.lock.emergencyConfirm}
-            </Text>
-            <View style={styles.modalActions}>
-              <Pressable onPress={() => setShowEmergencyModal(false)} style={[styles.modalBtn, { backgroundColor: colors.surfaceAlt }]}>
-                <Text style={{ color: colors.text, fontWeight: '600' }}>{t.common.cancel}</Text>
-              </Pressable>
-              <Pressable onPress={() => void handleEmergencyConfirm()} style={[styles.modalBtn, { backgroundColor: colors.danger }]}>
-                <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>{t.common.confirm}</Text>
-              </Pressable>
+          <LiquidGlass variant="sheet" style={[styles.modalGlass, { borderColor: colors.danger }]}>
+            <View style={{ padding: 20, gap: 10 }}>
+              <Ionicons name="warning" size={34} color={colors.danger} style={{ alignSelf: 'center' }} />
+              <Text style={[styles.cardTitle, { color: colors.danger, textAlign: 'center' }]}>
+                {t.lock.emergencyUnlock}
+              </Text>
+              <Text style={{ fontSize: 12, color: colors.textSecondary, textAlign: 'center' }}>
+                {t.lock.emergencyConfirm}
+              </Text>
+              <View style={styles.modalActions}>
+                <Pressable onPress={() => setShowEmergencyModal(false)} style={[styles.modalBtn, { backgroundColor: colors.surfaceAlt }]}>
+                  <Text style={{ color: colors.text, fontWeight: '600' }}>{t.common.cancel}</Text>
+                </Pressable>
+                <Pressable onPress={() => void handleEmergencyConfirm()} style={[styles.modalBtn, { backgroundColor: colors.danger }]}>
+                  <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>{t.common.confirm}</Text>
+                </Pressable>
+              </View>
             </View>
-          </View>
+          </LiquidGlass>
         </View>
       </Modal>
 
-      {/* Unsealed Secret Modal */}
+      {/* Revealed Unsealed Secret Modal */}
       <Modal visible={Boolean(revealedModal)} transparent animationType="fade">
         <View style={[styles.modalOverlay, { backgroundColor: colors.overlayBg }]}>
-          <View style={[styles.modalCard, { backgroundColor: colors.surface, borderColor: colors.success }]}>
-            <Ionicons name="lock-open" size={34} color={colors.success} style={{ alignSelf: 'center', marginBottom: 8 }} />
-            <Text style={[styles.cardTitle, { color: colors.text, textAlign: 'center' }]}>
-              {t.lock.unsealedTitle}
-            </Text>
-            <Text style={{ fontSize: 12, color: colors.textMuted, textAlign: 'center', marginBottom: 12 }}>
-              {revealedModal?.title}
-            </Text>
-            {revealedModal?.isPhoto ? (
-              <Image source={{ uri: revealedModal.content }} style={styles.previewImgLarge} resizeMode="contain" />
-            ) : (
-              <View style={[styles.revealedBox, { backgroundColor: colors.surfaceAlt, borderColor: colors.success }]}>
-                <Text selectable style={[styles.revealedText, { color: colors.text }]}>
-                  {revealedModal?.content}
-                </Text>
-              </View>
-            )}
-            <Pressable
-              onPress={() => setRevealedModal(null)}
-              style={[styles.sheetSubmitBtn, { marginTop: 14 }]}
-            >
-              <Text style={styles.sheetSubmitText}>{t.common.close}</Text>
-            </Pressable>
-          </View>
+          <LiquidGlass variant="sheet" style={[styles.modalGlass, { borderColor: colors.success }]}>
+            <View style={{ padding: 20, gap: 10 }}>
+              <Ionicons name="lock-open" size={34} color={colors.success} style={{ alignSelf: 'center' }} />
+              <Text style={[styles.cardTitle, { color: colors.text, textAlign: 'center' }]}>
+                {t.lock.unsealedTitle}
+              </Text>
+              <Text style={{ fontSize: 12, color: colors.textMuted, textAlign: 'center' }}>
+                {revealedModal?.title}
+              </Text>
+              {revealedModal?.isPhoto ? (
+                <Image source={{ uri: revealedModal.content }} style={styles.previewImgLarge} resizeMode="contain" />
+              ) : (
+                <View style={[styles.revealedBox, { backgroundColor: colors.surfaceAlt, borderColor: colors.success }]}>
+                  <Text selectable style={[styles.revealedText, { color: colors.text }]}>
+                    {revealedModal?.content}
+                  </Text>
+                </View>
+              )}
+              <Pressable
+                onPress={() => setRevealedModal(null)}
+                style={[styles.sheetSubmitBtn, { backgroundColor: colors.primary }]}
+              >
+                <Text style={styles.sheetSubmitText}>{t.common.close}</Text>
+              </Pressable>
+            </View>
+          </LiquidGlass>
         </View>
       </Modal>
     </ScrollView>
@@ -1502,36 +1635,46 @@ export const LockScreen: React.FC = () => {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  scrollContent: { paddingBottom: 36, maxWidth: 680, width: '100%', alignSelf: 'center' },
-  heroWrap: { paddingTop: 12, paddingHorizontal: 18, paddingBottom: 0, position: 'relative' },
+  scrollContent: { paddingBottom: 110, maxWidth: 680, width: '100%', alignSelf: 'center' },
+  heroWrap: { paddingTop: 12, paddingHorizontal: 18, paddingBottom: 0, position: 'relative', overflow: 'hidden' },
   heroHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 },
-  heroHeaderTitle: { fontSize: 17, fontWeight: '700', color: '#FFFFFF' },
-  circleIconBtn: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.22)' },
+  heroHeaderTitle: { fontSize: 17, fontWeight: '800', color: '#FFFFFF' },
+  circleIconBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.22)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.36)',
+  },
   heroToast: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: 'rgba(18, 13, 11, 0.72)',
+    backgroundColor: 'rgba(10, 32, 72, 0.72)',
     paddingHorizontal: 14,
     paddingVertical: 9,
     borderRadius: 14,
     marginTop: 6,
   },
-  heroToastText: { color: '#FBF2EA', fontSize: 12, fontWeight: '600', flex: 1 },
+  heroToastText: { color: '#F0F7FF', fontSize: 12, fontWeight: '600', flex: 1 },
   ringsContainer: { alignItems: 'center', justifyContent: 'center', marginVertical: 4 },
   ringCenter: { position: 'absolute', alignItems: 'center', justifyContent: 'center', gap: 5, maxWidth: 128 },
   centerLockCircle: {
     width: 54,
     height: 54,
     borderRadius: 27,
-    backgroundColor: 'rgba(255,255,255,0.2)',
+    backgroundColor: 'rgba(255,255,255,0.26)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.45)',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 2,
   },
   heroMainStatus: { fontSize: 22, fontWeight: '800', color: '#FFFFFF' },
-  heroCountdown: { fontSize: 22, fontWeight: '800', color: '#FFFFFF', fontVariant: ['tabular-nums'] },
-  heroSubStatus: { fontSize: 11, color: 'rgba(255,255,255,0.82)', textAlign: 'center' },
+  heroCountdown: { fontSize: 21, fontWeight: '800', color: '#FFFFFF', fontVariant: ['tabular-nums'] },
+  heroSubStatus: { fontSize: 11, color: 'rgba(255,255,255,0.88)', textAlign: 'center' },
   frostedCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1539,22 +1682,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 12,
     borderRadius: 20,
+    backgroundColor: 'rgba(255,255,255,0.20)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.16)',
+    borderColor: 'rgba(255,255,255,0.36)',
     marginTop: 6,
   },
   frostedIconBox: {
     width: 40,
     height: 40,
     borderRadius: 13,
-    backgroundColor: 'rgba(255,255,255,0.18)',
+    backgroundColor: 'rgba(255,255,255,0.24)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   frostedTitle: { fontSize: 14, fontWeight: '700', color: '#FFFFFF' },
-  frostedSub: { fontSize: 11, color: 'rgba(255,255,255,0.78)', marginTop: 2 },
+  frostedSub: { fontSize: 11, color: 'rgba(255,255,255,0.86)', marginTop: 2 },
   whiteMiniPill: { backgroundColor: '#FFFFFF', paddingHorizontal: 13, paddingVertical: 7, borderRadius: 999 },
-  whiteMiniPillText: { fontSize: 12, fontWeight: '700', color: '#7D553C' },
+  whiteMiniPillText: { fontSize: 12, fontWeight: '800', color: '#2470EC' },
   heroPrimaryWhiteBtn: {
     backgroundColor: '#FFFFFF',
     borderRadius: 999,
@@ -1564,8 +1708,8 @@ const styles = StyleSheet.create({
     marginTop: 14,
     marginBottom: 14,
   },
-  heroPrimaryWhiteText: { fontSize: 15, fontWeight: '800', color: '#7E563C' },
-  heroActionRow: { flexDirection: 'row', gap: 6, marginTop: 12, marginBottom: 14, justifyContent: 'space-between' },
+  heroPrimaryWhiteText: { fontSize: 15, fontWeight: '800', color: '#2470EC' },
+  heroActionRow: { flexDirection: 'row', gap: 6, marginTop: 12, marginBottom: 14 },
   heroMiniAction: {
     flex: 1,
     alignItems: 'center',
@@ -1573,16 +1717,18 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     borderRadius: 14,
     gap: 3,
+    backgroundColor: 'rgba(255,255,255,0.22)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.18)',
+    borderColor: 'rgba(255,255,255,0.34)',
   },
   heroMiniActionText: { fontSize: 11, fontWeight: '700', color: '#FFFFFF' },
   archWrap: { marginHorizontal: -18, marginTop: 2 },
   lowerDeck: { paddingHorizontal: 16, paddingTop: 6, gap: 12 },
+  glassCardPad: { padding: 15, gap: 6 },
   sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 },
   sectionHeaderTitle: { fontSize: 16, fontWeight: '800' },
-  sectionHeaderLink: { fontSize: 13, fontWeight: '600' },
-  weeklyCard: { borderRadius: 20, borderWidth: 1, padding: 16 },
+  sectionHeaderLink: { fontSize: 13, fontWeight: '700' },
+  weeklyInner: { padding: 16 },
   weekRingsRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 14 },
   dayCol: { alignItems: 'center' },
   weeklyTotalText: { fontSize: 18, fontWeight: '800' },
@@ -1592,13 +1738,12 @@ const styles = StyleSheet.create({
   barChartLine: { flexDirection: 'row', alignItems: 'flex-end', height: 50, borderTopWidth: 1, paddingTop: 6, gap: 8 },
   barCol: { flex: 1, alignItems: 'center', justifyContent: 'flex-end' },
   barFill: { width: 12, borderRadius: 6 },
-  darkCard: { borderRadius: 18, borderWidth: 1, padding: 14, gap: 6 },
-  cardTitle: { fontSize: 15, fontWeight: '700' },
+  cardTitle: { fontSize: 15, fontWeight: '800' },
   extRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   extIconCircle: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
   extTitle: { fontSize: 14, fontWeight: '700' },
   extDesc: { fontSize: 12, marginTop: 2, lineHeight: 17 },
-  smallPillBtn: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999 },
+  smallPillBtn: { paddingHorizontal: 13, paddingVertical: 8, borderRadius: 999 },
   smallPillBtnText: { fontSize: 12, fontWeight: '700', color: '#FFFFFF' },
   gachaActions: { flexDirection: 'row', gap: 8 },
   gachaBtn: { flex: 1, paddingVertical: 9, borderRadius: 11, borderWidth: 1, alignItems: 'center' },
@@ -1612,64 +1757,50 @@ const styles = StyleSheet.create({
   rowSub: { fontSize: 11, marginTop: 2 },
   pillTag: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
   pillTagText: { fontSize: 10, fontWeight: '700' },
-  monoSmall: { fontSize: 11, fontFamily: 'monospace' },
-  sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.68)', justifyContent: 'flex-end' },
-  sheetContainer: {
-    maxHeight: '88%',
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    borderWidth: 1,
-    paddingHorizontal: 18,
-    paddingTop: 10,
-    paddingBottom: 22,
-  },
-  sheetHandle: { width: 40, height: 4, borderRadius: 2, backgroundColor: '#483D37', alignSelf: 'center', marginBottom: 10 },
-  sheetHeaderRow: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: 10 },
-  sheetTitle: { fontSize: 19, fontWeight: '800', color: '#FFFFFF' },
-  sheetSubtitle: { fontSize: 12, color: '#9D8C7F', marginTop: 4, textAlign: 'center' },
-  sheetScroll: { maxHeight: 470 },
-  sheetSectionTitle: { fontSize: 15, fontWeight: '800', color: '#FFFFFF' },
-  sheetSectionSub: { fontSize: 12, color: '#8F7D70', marginBottom: 4 },
-  sheetMiniLbl: { fontSize: 11, color: '#A99789', marginBottom: 4 },
-  sheetInput: {
-    backgroundColor: '#191411',
-    borderColor: '#2B231E',
-    borderWidth: 1,
-    borderRadius: 13,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    color: '#F7EFE8',
-    fontSize: 13,
-  },
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-  sheetChip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, borderWidth: 1 },
+  sheetBackdrop: { flex: 1, justifyContent: 'flex-end' },
+  sheetOuter: { maxHeight: '90%', borderBottomLeftRadius: 0, borderBottomRightRadius: 0 },
+  sheetInner: { paddingHorizontal: 18, paddingTop: 10, paddingBottom: 22 },
+  sheetHandle: { width: 40, height: 4, borderRadius: 2, alignSelf: 'center', marginBottom: 10 },
+  sheetHeaderRow: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: 8 },
+  sheetTitle: { fontSize: 19, fontWeight: '800' },
+  sheetSubtitle: { fontSize: 12, marginTop: 4, textAlign: 'center' },
+  sheetScroll: { maxHeight: 500 },
+  sheetSectionTitle: { fontSize: 15, fontWeight: '800' },
   twoCol: { flexDirection: 'row', gap: 10 },
+  threeCol: { flexDirection: 'row', gap: 8 },
+  selectCard: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 14,
+    paddingHorizontal: 8,
+    borderRadius: 16,
+    borderWidth: 1.5,
+  },
+  inlineBox: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 8, borderRadius: 13, borderWidth: 1 },
+  inlineInput: { flex: 1, fontSize: 15, fontWeight: '800', letterSpacing: 3, paddingHorizontal: 8 },
+  inlinePillBtn: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999 },
+  bleBannerCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 13,
+    borderRadius: 16,
+    borderWidth: 1,
+  },
+  connectPillBtn: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 999 },
   extOptionCard: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    backgroundColor: '#15110F',
-    borderColor: '#27201C',
     borderWidth: 1,
     borderRadius: 18,
-    padding: 13,
+    padding: 12,
   },
-  extCardTitle: { fontSize: 14, fontWeight: '700', color: '#FFFFFF' },
-  extCardDesc: { fontSize: 12, color: '#978679', marginTop: 2, lineHeight: 17 },
-  sheetPhotoBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 11,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#694A36',
-    backgroundColor: '#241913',
-  },
-  switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 4 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  sheetChip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, borderWidth: 1 },
   sheetSubmitBtn: {
-    backgroundColor: '#9E7458',
     borderRadius: 999,
     paddingVertical: 14,
     alignItems: 'center',
@@ -1678,10 +1809,11 @@ const styles = StyleSheet.create({
   },
   sheetSubmitText: { fontSize: 16, fontWeight: '800', color: '#FFFFFF' },
   modalOverlay: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 20 },
-  modalCard: { width: '100%', maxWidth: 400, borderRadius: 20, borderWidth: 1, padding: 20, gap: 8 },
-  modalActions: { flexDirection: 'row', gap: 10, marginTop: 10 },
-  modalBtn: { flex: 1, paddingVertical: 12, borderRadius: 12, alignItems: 'center' },
-  previewImg: { width: '100%', height: 140, borderRadius: 12, marginTop: 6 },
+  modalGlass: { width: '100%', maxWidth: 380 },
+  modalInput: { borderRadius: 12, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14 },
+  modalActions: { flexDirection: 'row', gap: 10, marginTop: 6 },
+  modalBtn: { flex: 1, paddingVertical: 11, borderRadius: 12, alignItems: 'center' },
+  previewImg: { width: '100%', height: 140, borderRadius: 12 },
   previewImgLarge: { width: '100%', height: 220, borderRadius: 12 },
   revealedBox: { borderRadius: 14, borderWidth: 1.5, padding: 16, alignItems: 'center' },
   revealedText: { fontSize: 22, fontWeight: '800', letterSpacing: 2 },

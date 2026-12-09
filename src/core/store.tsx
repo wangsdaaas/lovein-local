@@ -7,6 +7,8 @@ import {
   BleCommandLog,
   BleDeviceState,
   BleScannedDevice,
+  DailyWellnessLog,
+  DesireLevel,
   JournalEntry,
   Language,
   LockCheckIn,
@@ -60,11 +62,13 @@ function todayDateKey(ts = Date.now()): string {
 
 const DEFAULT_SETTINGS: AppSettings = {
   language: detectDefaultLanguage(),
-  themeMode: 'dark',
+  themeMode: 'light',
+  nickname: '朋友',
   imageCacheLimitMB: 128,
   trackTrimRadiusMeters: 200,
   liveActivityEnabled: true,
   weeklyGoalHours: 0,
+  dailyWaterGoalMl: 2000,
   appLock: {
     enabled: false,
     biometricEnabled: false,
@@ -152,6 +156,13 @@ interface AppContextValue {
   weeklyStats: WeeklyLockStats;
   /** Anti-tamper protected remaining ms for active lock */
   activeProtectedRemainingMs: number;
+  /** Local Home dashboard metrics (water, desire, reputation score, streak) */
+  todayWellness: DailyWellnessLog;
+  last7DaysWellness: Array<{ dateKey: string; weekdayZh: string; weekdayEn: string; waterMl: number; desireLevel: DesireLevel }>;
+  reputationScore: number;
+  streakDays: number;
+  logWaterMl: (deltaMl: number) => void;
+  setTodayDesireLevel: (level: DesireLevel) => void;
   /** App lock actions */
   unlockAppWithPin: (pin: string) => Promise<boolean>;
   unlockAppWithBiometric: () => Promise<{ success: boolean; error?: string }>;
@@ -226,6 +237,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [journal, setJournal] = useState<JournalEntry[]>([]);
   const [tracks, setTracks] = useState<TrackRecord[]>([]);
   const [privateZones, setPrivateZones] = useState<PrivateZone[]>([]);
+  const [dailyWellness, setDailyWellness] = useState<Record<string, DailyWellnessLog>>({});
   const [hasPinSet, setHasPinSet] = useState(false);
   const [isAppLocked, setIsAppLocked] = useState(false);
   const [isPrivacyCurtainVisible, setIsPrivacyCurtainVisible] = useState(false);
@@ -247,12 +259,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const mergedSettings: AppSettings = {
             ...DEFAULT_SETTINGS,
             ...(parsed.settings ?? {}),
+            // Migrate v1/v2 users cleanly to the new blue-white Liquid Glass default theme once
+            themeMode: (parsed.version ?? 1) < 3 ? 'light' : parsed.settings?.themeMode ?? 'light',
             appLock: {
               ...DEFAULT_SETTINGS.appLock,
               ...(parsed.settings?.appLock ?? {}),
             },
           };
           setSettings(mergedSettings);
+          setDailyWellness(parsed.dailyWellness ?? {});
           if (parsed.activeLock) {
             const hydrated = parsed.activeLock;
             const targetDurationMs =
@@ -326,7 +341,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     if (!ready) return;
     const payload: PersistedAppData = {
-      version: 2,
+      version: 3,
       settings,
       activeLock,
       lockHistory,
@@ -335,9 +350,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       journal,
       tracks,
       privateZones,
+      dailyWellness,
     };
     void AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-  }, [ready, settings, activeLock, lockHistory, bleDevices, bleLogs, journal, tracks, privateZones]);
+  }, [ready, settings, activeLock, lockHistory, bleDevices, bleLogs, journal, tracks, privateZones, dailyWellness]);
 
   // Listen for incoming BLE Notify frames (RX)
   useEffect(() => {
@@ -662,6 +678,81 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       goalHours: settings.weeklyGoalHours,
     };
   }, [lockHistory, activeLock, nowMs, settings.weeklyGoalHours]);
+
+  const todayKey = todayDateKey(nowMs);
+  const todayWellness = useMemo<DailyWellnessLog>(() => {
+    return (
+      dailyWellness[todayKey] ?? {
+        dateKey: todayKey,
+        waterMl: 0,
+        desireLevel: 3,
+      }
+    );
+  }, [dailyWellness, todayKey]);
+
+  const last7DaysWellness = useMemo(() => {
+    const zhDays = ['日', '一', '二', '三', '四', '五', '六'];
+    const enDays = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+    const arr: Array<{ dateKey: string; weekdayZh: string; weekdayEn: string; waterMl: number; desireLevel: DesireLevel }> = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(nowMs - i * 86400_000);
+      const key = todayDateKey(d.getTime());
+      const entry = dailyWellness[key];
+      arr.push({
+        dateKey: key,
+        weekdayZh: zhDays[d.getDay()],
+        weekdayEn: enDays[d.getDay()],
+        waterMl: entry?.waterMl ?? 0,
+        desireLevel: entry?.desireLevel ?? (i === 0 ? 3 : 2),
+      });
+    }
+    return arr;
+  }, [dailyWellness, nowMs]);
+
+  const reputationScore = useMemo(() => {
+    const completed = lockHistory.filter((h) => h.status === 'unlocked').length;
+    const broken = lockHistory.filter((h) => h.status === 'emergency_broken').length;
+    const checkIns = lockHistory.reduce((acc, h) => acc + h.checkIns.length, 0) + (activeLock?.checkIns.length ?? 0);
+    const waterBonus = todayWellness.waterMl >= 350 ? 2 : 0;
+    const raw = 18 + completed * 6 + checkIns * 2 + journal.length * 2 + tracks.length * 2 + waterBonus - broken * 6;
+    return Math.max(0, Math.min(100, raw));
+  }, [lockHistory, activeLock, journal.length, tracks.length, todayWellness.waterMl]);
+
+  const streakDays = useMemo(() => {
+    const activeDays = new Set<string>([todayKey]);
+    for (const k of Object.keys(dailyWellness)) activeDays.add(k);
+    for (const h of lockHistory) activeDays.add(todayDateKey(h.startedAt));
+    for (const j of journal) activeDays.add(todayDateKey(j.createdAt));
+    let count = 0;
+    for (let i = 0; i < 365; i++) {
+      const key = todayDateKey(nowMs - i * 86400_000);
+      if (activeDays.has(key)) count++;
+      else break;
+    }
+    return Math.max(1, count);
+  }, [dailyWellness, lockHistory, journal, nowMs, todayKey]);
+
+  const logWaterMl = useCallback((deltaMl: number) => {
+    const key = todayDateKey();
+    setDailyWellness((prev) => {
+      const cur = prev[key] ?? { dateKey: key, waterMl: 0, desireLevel: 3 as DesireLevel };
+      return {
+        ...prev,
+        [key]: { ...cur, waterMl: Math.max(0, cur.waterMl + deltaMl) },
+      };
+    });
+  }, []);
+
+  const setTodayDesireLevel = useCallback((level: DesireLevel) => {
+    const key = todayDateKey();
+    setDailyWellness((prev) => {
+      const cur = prev[key] ?? { dateKey: key, waterMl: 0, desireLevel: level };
+      return {
+        ...prev,
+        [key]: { ...cur, desireLevel: level },
+      };
+    });
+  }, []);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => {
@@ -1732,6 +1823,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setJournal([]);
     setTracks([]);
     setPrivateZones([]);
+    setDailyWellness({});
   }, []);
 
   const value = useMemo<AppContextValue>(
@@ -1754,6 +1846,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       nowMs,
       weeklyStats,
       activeProtectedRemainingMs,
+      todayWellness,
+      last7DaysWellness,
+      reputationScore,
+      streakDays,
+      logWaterMl,
+      setTodayDesireLevel,
       unlockAppWithPin,
       unlockAppWithBiometric,
       lockAppNow,
@@ -1817,6 +1915,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       nowMs,
       weeklyStats,
       activeProtectedRemainingMs,
+      todayWellness,
+      last7DaysWellness,
+      reputationScore,
+      streakDays,
+      logWaterMl,
+      setTodayDesireLevel,
       unlockAppWithPin,
       unlockAppWithBiometric,
       lockAppNow,

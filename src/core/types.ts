@@ -274,14 +274,25 @@ export interface AppLockSettings {
   failedAttempts: number;
 }
 
+export type DesireLevel = 1 | 2 | 3 | 4; // 1=平静 2=一般 3=较强 4=很强
+
+export interface DailyWellnessLog {
+  dateKey: string; // YYYY-MM-DD
+  waterMl: number;
+  desireLevel: DesireLevel;
+}
+
 export interface AppSettings {
   language: Language;
   themeMode: ThemeMode;
+  nickname: string;
   imageCacheLimitMB: number;
   trackTrimRadiusMeters: number;
   liveActivityEnabled: boolean;
   /** Weekly locking goal in hours (0 = unset) */
   weeklyGoalHours: number;
+  /** Daily water intake target in ml */
+  dailyWaterGoalMl: number;
   appLock: AppLockSettings;
 }
 
@@ -296,4 +307,5 @@ export interface PersistedAppData {
   journal: JournalEntry[];
   tracks: TrackRecord[];
   privateZones: PrivateZone[];
+  dailyWellness?: Record<string, DailyWellnessLog>;
 }

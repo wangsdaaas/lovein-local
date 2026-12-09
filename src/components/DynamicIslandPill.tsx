@@ -32,7 +32,7 @@ export const DynamicIslandPill: React.FC<Props> = ({ onPress }) => {
         styles.pill,
         {
           backgroundColor: colors.islandBg,
-          borderColor: live.done ? colors.success : colors.primary,
+          borderColor: live.done ? colors.success : 'rgba(255, 255, 255, 0.28)',
         },
       ]}
     >

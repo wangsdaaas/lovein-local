@@ -2,11 +2,11 @@
   "expo": {
     "name": "LoveIn Local",
     "slug": "lovein-local",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "scheme": "loveinlocal",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "light",
     "platforms": ["ios", "android", "web"],
     "ios": {
       "bundleIdentifier": "fun.lovein.local",
