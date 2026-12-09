@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Keyboard,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -405,8 +408,17 @@ export const BleUnlockControlModal: React.FC<Props> = ({
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={[styles.backdrop, { backgroundColor: colors.overlayBg }]}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={[styles.backdrop, { backgroundColor: colors.overlayBg }]}
+      >
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={() => {
+            Keyboard.dismiss();
+            onClose();
+          }}
+        />
         <LiquidGlass variant="sheet" intensity={74} style={styles.sheetOuter}>
           <View style={styles.sheetInner}>
             <View style={[styles.handle, { backgroundColor: colors.border }]} />
@@ -863,7 +875,7 @@ export const BleUnlockControlModal: React.FC<Props> = ({
             )}
           </View>
         </LiquidGlass>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 };

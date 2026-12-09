@@ -386,11 +386,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  // 1-second global ticker: monotonic clock anti-tamper + timed inspection penalty + expiry check
+  const hasActiveTimer = Boolean(
+    activeLock && activeLock.status !== 'unlocked' && activeLock.status !== 'emergency_broken'
+  );
+
+  // Adaptive ticker: 1s only when a lock is actively running; 30s when idle so iOS TextInputs
+  // (e.g. Custom Duration / Water / Settings) NEVER suffer 1-second re-render interruptions!
   useEffect(() => {
+    const intervalMs = hasActiveTimer ? 1000 : 30000;
     const id = setInterval(() => {
       const now = Date.now();
       setNowMs(now);
+      if (!hasActiveTimer) return;
       setActiveLock((prev) => {
         if (!prev || prev.status === 'unlocked' || prev.status === 'emergency_broken') return prev;
         const isFrozen = prev.status === 'frozen';
@@ -510,9 +517,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           logs: nextLogs,
         };
       });
-    }, 1000);
+    }, intervalMs);
     return () => clearInterval(id);
-  }, [settings.language]);
+  }, [hasActiveTimer, settings.language]);
 
   // Sync active lock session with Live Activity / Dynamic Island bridge
   useEffect(() => {

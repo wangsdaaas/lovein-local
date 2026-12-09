@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Keyboard,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -425,8 +427,17 @@ export const SettingsScreen: React.FC = () => {
 
       {/* PIN Setup Modal */}
       <Modal visible={showPinModal} transparent animationType="fade" onRequestClose={() => setShowPinModal(false)}>
-        <View style={[styles.modalOverlay, { backgroundColor: colors.overlayBg }]}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setShowPinModal(false)} />
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={[styles.modalOverlay, { backgroundColor: colors.overlayBg }]}
+        >
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => {
+              Keyboard.dismiss();
+              setShowPinModal(false);
+            }}
+          />
           <LiquidGlass variant="card" intensity={72} style={styles.modalCardWrap} contentStyle={styles.modalCardInner}>
             <Text style={[styles.cardTitle, { color: colors.text }]}>{t.settings.pinSetupTitle}</Text>
             <Text style={{ fontSize: 12, color: colors.textMuted, marginVertical: 8 }}>
@@ -478,13 +489,22 @@ export const SettingsScreen: React.FC = () => {
               </Pressable>
             </View>
           </LiquidGlass>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Export / Import Backup Modal */}
       <Modal visible={Boolean(showBackupModal)} transparent animationType="fade" onRequestClose={() => setShowBackupModal(null)}>
-        <View style={[styles.modalOverlay, { backgroundColor: colors.overlayBg }]}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setShowBackupModal(null)} />
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={[styles.modalOverlay, { backgroundColor: colors.overlayBg }]}
+        >
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => {
+              Keyboard.dismiss();
+              setShowBackupModal(null);
+            }}
+          />
           <LiquidGlass variant="card" intensity={72} style={styles.modalCardWrap} contentStyle={styles.modalCardInner}>
             <Text style={[styles.cardTitle, { color: colors.text, marginBottom: 10 }]}>
               {showBackupModal === 'export' ? t.settings.exportJson : t.settings.importJson}
@@ -523,7 +543,7 @@ export const SettingsScreen: React.FC = () => {
               ) : null}
             </View>
           </LiquidGlass>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Wipe Confirm Modal */}

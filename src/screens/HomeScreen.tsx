@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Keyboard,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -679,10 +682,22 @@ export const HomeScreen: React.FC<Props> = ({
         visible={activeModal !== null}
         transparent
         animationType="fade"
-        onRequestClose={() => setActiveModal(null)}
+        onRequestClose={() => {
+          Keyboard.dismiss();
+          setActiveModal(null);
+        }}
       >
-        <View style={[styles.modalBg, { backgroundColor: colors.overlayBg }]}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setActiveModal(null)} />
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={[styles.modalBg, { backgroundColor: colors.overlayBg }]}
+        >
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => {
+              Keyboard.dismiss();
+              setActiveModal(null);
+            }}
+          />
 
           <LiquidGlass variant="card" intensity={72} style={styles.modalCard}>
             <View style={styles.modalContent}>
@@ -996,8 +1011,13 @@ export const HomeScreen: React.FC<Props> = ({
                   </View>
                   <TextInput
                     value={customWater}
-                    onChangeText={(v) => setCustomWater(v.replace(/[^0-9]/g, ''))}
-                    keyboardType="numeric"
+                    onChangeText={(v) => setCustomWater(v.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/[^0-9]/g, '').slice(0, 4))}
+                    keyboardType="number-pad"
+                    inputMode="numeric"
+                    returnKeyType="done"
+                    selectTextOnFocus
+                    autoCorrect={false}
+                    onSubmitEditing={() => Keyboard.dismiss()}
                     style={[
                       styles.modalInput,
                       { backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text },
@@ -1067,7 +1087,7 @@ export const HomeScreen: React.FC<Props> = ({
               ) : null}
             </View>
           </LiquidGlass>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </ScrollView>
   );

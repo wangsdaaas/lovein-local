@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Image,
+  Keyboard,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -60,6 +63,12 @@ function formatReadableDuration(ms: number, isZh: boolean): string {
 
 function randomFourDigitCode(): string {
   return String(Math.floor(1000 + Math.random() * 9000));
+}
+
+function sanitizeDigits(raw: string, maxLen = 3): string {
+  // Normalize full-width Chinese/Japanese digits (０-９) to ASCII (0-9) and keep digits only
+  const ascii = raw.replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+  return ascii.replace(/[^0-9]/g, '').slice(0, maxLen);
 }
 
 const WEEKDAY_LABELS_ZH = ['一', '二', '三', '四', '五', '六', '日'];
@@ -342,12 +351,27 @@ export const LockScreen: React.FC<Props> = ({
   };
 
   const handleApplyCustomDuration = () => {
+    Keyboard.dismiss();
     const d = Math.max(0, Number(customDays) || 0);
     const h = Math.max(0, Number(customHours) || 0);
     const m = Math.max(0, Number(customMins) || 0);
     const total = Math.max(1, d * 1440 + h * 60 + m);
     setDurationMinutes(total);
     setSheetPage('setup');
+  };
+
+  const nudgeCustomUnit = (unit: 'd' | 'h' | 'm', delta: number) => {
+    Keyboard.dismiss();
+    if (unit === 'd') {
+      const next = Math.max(0, Math.min(365, (Number(customDays) || 0) + delta));
+      setCustomDays(String(next));
+    } else if (unit === 'h') {
+      const next = Math.max(0, Math.min(23, (Number(customHours) || 0) + delta));
+      setCustomHours(String(next));
+    } else {
+      const next = Math.max(0, Math.min(59, (Number(customMins) || 0) + delta));
+      setCustomMins(String(next));
+    }
   };
 
   const totalTargetMs = activeLock ? Math.max(1000, activeLock.targetDurationMs) : 1;
@@ -1152,14 +1176,20 @@ export const LockScreen: React.FC<Props> = ({
         transparent
         animationType="slide"
         onRequestClose={() => {
+          Keyboard.dismiss();
           if (sheetPage !== 'setup') setSheetPage('setup');
           else setShowStartSheet(false);
         }}
       >
-        <View style={[styles.sheetBackdrop, { backgroundColor: colors.overlayBg }]}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={[styles.sheetBackdrop, { backgroundColor: colors.overlayBg }]}
+        >
           <Pressable
             style={StyleSheet.absoluteFill}
             onPress={() => {
+              Keyboard.dismiss();
+              if (sheetPage === 'custom_duration') return;
               if (sheetPage !== 'setup') setSheetPage('setup');
               else setShowStartSheet(false);
             }}
@@ -1565,13 +1595,21 @@ export const LockScreen: React.FC<Props> = ({
                 </>
               ) : null}
 
-              {/* PAGE 2: CUSTOM DURATION (INLINE — ZERO NESTED iOS MODAL!) */}
+              {/* PAGE 2: CUSTOM DURATION (INLINE — iOS KEYBOARD-SAFE!) */}
               {sheetPage === 'custom_duration' ? (
-                <View style={{ gap: 14 }}>
+                <ScrollView
+                  style={{ maxHeight: Math.min(420, Math.round(winHeight * 0.46)) }}
+                  contentContainerStyle={{ gap: 14, paddingBottom: 8 }}
+                  keyboardShouldPersistTaps="handled"
+                  showsVerticalScrollIndicator={false}
+                >
                   <View style={styles.sheetHeaderRow}>
                     <Pressable
                       hitSlop={10}
-                      onPress={() => setSheetPage('setup')}
+                      onPress={() => {
+                        Keyboard.dismiss();
+                        setSheetPage('setup');
+                      }}
                       style={{ flexDirection: 'row', alignItems: 'center', gap: 2, paddingVertical: 4 }}
                     >
                       <Ionicons name="chevron-back" size={20} color={colors.primary} />
@@ -1584,12 +1622,31 @@ export const LockScreen: React.FC<Props> = ({
                         {isZh ? '自定义初始时长' : 'Custom Duration'}
                       </Text>
                     </View>
-                    <View style={{ width: 48 }} />
+                    <Pressable
+                      hitSlop={10}
+                      onPress={() => Keyboard.dismiss()}
+                      style={[styles.kbDonePill, { backgroundColor: colors.primarySoft }]}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: colors.primary }}>
+                        {isZh ? '收起键盘' : 'Done'}
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  {/* Live Preview Banner */}
+                  <View style={[styles.customPreviewBox, { backgroundColor: colors.primarySoft, borderColor: colors.primary }]}>
+                    <Ionicons name="time-outline" size={16} color={colors.primary} />
+                    <Text style={{ fontSize: 14, fontWeight: '800', color: colors.primary }}>
+                      {isZh
+                        ? `总计：${Number(customDays) || 0} 天 ${Number(customHours) || 0} 小时 ${Number(customMins) || 0} 分钟`
+                        : `Total: ${Number(customDays) || 0}d ${Number(customHours) || 0}h ${Number(customMins) || 0}m`}
+                    </Text>
                   </View>
 
                   {/* Quick Presets */}
                   <View style={styles.chipRow}>
                     {[
+                      { label: isZh ? '10分钟' : '10m', d: 0, h: 0, m: 10 },
                       { label: isZh ? '30分钟' : '30m', d: 0, h: 0, m: 30 },
                       { label: isZh ? '2小时' : '2h', d: 0, h: 2, m: 0 },
                       { label: isZh ? '12小时' : '12h', d: 0, h: 12, m: 0 },
@@ -1602,6 +1659,7 @@ export const LockScreen: React.FC<Props> = ({
                       <Pressable
                         key={p.label}
                         onPress={() => {
+                          Keyboard.dismiss();
                           setCustomDays(String(p.d));
                           setCustomHours(String(p.h));
                           setCustomMins(String(p.m));
@@ -1618,54 +1676,73 @@ export const LockScreen: React.FC<Props> = ({
                     ))}
                   </View>
 
+                  {/* Three Numeric Units with pure iOS number-pad + tactile -/+ steppers */}
                   <View style={styles.threeCol}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textMuted, marginBottom: 6 }}>
-                        {isZh ? '天' : 'Days'}
-                      </Text>
-                      <TextInput
-                        value={customDays}
-                        onChangeText={(v) => setCustomDays(v.replace(/[^0-9]/g, ''))}
-                        keyboardType="numeric"
+                    {(
+                      [
+                        { unit: 'd' as const, label: isZh ? '天' : 'Days', val: customDays, set: setCustomDays },
+                        { unit: 'h' as const, label: isZh ? '小时' : 'Hours', val: customHours, set: setCustomHours },
+                        { unit: 'm' as const, label: isZh ? '分钟' : 'Mins', val: customMins, set: setCustomMins },
+                      ]
+                    ).map((field) => (
+                      <View
+                        key={field.unit}
                         style={[
-                          styles.modalInput,
-                          { backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text },
+                          styles.timeUnitBox,
+                          { backgroundColor: colors.surface, borderColor: colors.border },
                         ]}
-                      />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textMuted, marginBottom: 6 }}>
-                        {isZh ? '小时' : 'Hours'}
-                      </Text>
-                      <TextInput
-                        value={customHours}
-                        onChangeText={(v) => setCustomHours(v.replace(/[^0-9]/g, ''))}
-                        keyboardType="numeric"
-                        style={[
-                          styles.modalInput,
-                          { backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text },
-                        ]}
-                      />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textMuted, marginBottom: 6 }}>
-                        {isZh ? '分钟' : 'Mins'}
-                      </Text>
-                      <TextInput
-                        value={customMins}
-                        onChangeText={(v) => setCustomMins(v.replace(/[^0-9]/g, ''))}
-                        keyboardType="numeric"
-                        style={[
-                          styles.modalInput,
-                          { backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text },
-                        ]}
-                      />
-                    </View>
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: colors.textMuted }}>
+                          {field.label}
+                        </Text>
+                        <TextInput
+                          value={field.val}
+                          onChangeText={(v) => field.set(sanitizeDigits(v, 3))}
+                          keyboardType="number-pad"
+                          inputMode="numeric"
+                          returnKeyType="done"
+                          selectTextOnFocus
+                          maxLength={3}
+                          autoCorrect={false}
+                          spellCheck={false}
+                          placeholder="0"
+                          placeholderTextColor={colors.textMuted}
+                          onSubmitEditing={() => Keyboard.dismiss()}
+                          style={[
+                            styles.timeUnitInput,
+                            {
+                              backgroundColor: colors.surfaceAlt,
+                              borderColor: colors.border,
+                              color: colors.text,
+                            },
+                          ]}
+                        />
+                        <View style={styles.unitStepRow}>
+                          <Pressable
+                            hitSlop={6}
+                            onPress={() => nudgeCustomUnit(field.unit, -1)}
+                            style={[styles.unitStepBtn, { backgroundColor: colors.surfaceAlt }]}
+                          >
+                            <Ionicons name="remove" size={16} color={colors.text} />
+                          </Pressable>
+                          <Pressable
+                            hitSlop={6}
+                            onPress={() => nudgeCustomUnit(field.unit, 1)}
+                            style={[styles.unitStepBtn, { backgroundColor: colors.primarySoft }]}
+                          >
+                            <Ionicons name="add" size={16} color={colors.primary} />
+                          </Pressable>
+                        </View>
+                      </View>
+                    ))}
                   </View>
 
                   <View style={styles.modalActions}>
                     <Pressable
-                      onPress={() => setSheetPage('setup')}
+                      onPress={() => {
+                        Keyboard.dismiss();
+                        setSheetPage('setup');
+                      }}
                       style={[styles.modalBtn, { backgroundColor: colors.surfaceAlt }]}
                     >
                       <Text style={{ color: colors.text, fontWeight: '600' }}>{t.common.cancel}</Text>
@@ -1679,7 +1756,7 @@ export const LockScreen: React.FC<Props> = ({
                       </Text>
                     </Pressable>
                   </View>
-                </View>
+                </ScrollView>
               ) : null}
 
               {/* PAGE 3: BLUETOOTH LOCKBOX SCAN & BIND (INLINE — ZERO NESTED iOS MODAL!) */}
@@ -1693,7 +1770,7 @@ export const LockScreen: React.FC<Props> = ({
               ) : null}
             </View>
           </LiquidGlass>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Extensions Overview Sheet */}
@@ -1754,8 +1831,17 @@ export const LockScreen: React.FC<Props> = ({
 
       {/* Weekly Goal Modal */}
       <Modal visible={showGoalModal} transparent animationType="fade" onRequestClose={() => setShowGoalModal(false)}>
-        <View style={[styles.modalOverlay, { backgroundColor: colors.overlayBg }]}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setShowGoalModal(false)} />
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={[styles.modalOverlay, { backgroundColor: colors.overlayBg }]}
+        >
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => {
+              Keyboard.dismiss();
+              setShowGoalModal(false);
+            }}
+          />
           <LiquidGlass variant="card" intensity={72} style={styles.modalGlass}>
             <View style={{ padding: 20, gap: 10 }}>
               <Text style={[styles.cardTitle, { color: colors.text }]}>
@@ -1763,16 +1849,31 @@ export const LockScreen: React.FC<Props> = ({
               </Text>
               <TextInput
                 value={goalInput}
-                onChangeText={(v) => setGoalInput(v.replace(/[^0-9]/g, ''))}
-                keyboardType="numeric"
+                onChangeText={(v) => setGoalInput(sanitizeDigits(v, 3))}
+                keyboardType="number-pad"
+                inputMode="numeric"
+                returnKeyType="done"
+                selectTextOnFocus
+                maxLength={3}
+                autoCorrect={false}
+                placeholder="24"
+                placeholderTextColor={colors.textMuted}
+                onSubmitEditing={() => Keyboard.dismiss()}
                 style={[styles.modalInput, { backgroundColor: colors.surfaceAlt, borderColor: colors.border, color: colors.text }]}
               />
               <View style={styles.modalActions}>
-                <Pressable onPress={() => setShowGoalModal(false)} style={[styles.modalBtn, { backgroundColor: colors.surfaceAlt }]}>
+                <Pressable
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setShowGoalModal(false);
+                  }}
+                  style={[styles.modalBtn, { backgroundColor: colors.surfaceAlt }]}
+                >
                   <Text style={{ color: colors.text, fontWeight: '600' }}>{t.common.cancel}</Text>
                 </Pressable>
                 <Pressable
                   onPress={() => {
+                    Keyboard.dismiss();
                     updateSettings({ weeklyGoalHours: Math.max(0, Math.min(168, Number(goalInput) || 0)) });
                     setShowGoalModal(false);
                   }}
@@ -1783,13 +1884,22 @@ export const LockScreen: React.FC<Props> = ({
               </View>
             </View>
           </LiquidGlass>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Check-in / Timed Inspection Modal */}
       <Modal visible={showCheckInModal} transparent animationType="fade" onRequestClose={() => setShowCheckInModal(false)}>
-        <View style={[styles.modalOverlay, { backgroundColor: colors.overlayBg }]}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setShowCheckInModal(false)} />
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={[styles.modalOverlay, { backgroundColor: colors.overlayBg }]}
+        >
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => {
+              Keyboard.dismiss();
+              setShowCheckInModal(false);
+            }}
+          />
           <LiquidGlass variant="card" intensity={72} style={styles.modalGlass}>
             <View style={{ padding: 20, gap: 10 }}>
               <Text style={[styles.cardTitle, { color: colors.text }]}>
@@ -1817,16 +1927,28 @@ export const LockScreen: React.FC<Props> = ({
               </Pressable>
               {checkInPhoto ? <Image source={{ uri: checkInPhoto }} style={styles.previewImg} /> : null}
               <View style={styles.modalActions}>
-                <Pressable onPress={() => setShowCheckInModal(false)} style={[styles.modalBtn, { backgroundColor: colors.surfaceAlt }]}>
+                <Pressable
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setShowCheckInModal(false);
+                  }}
+                  style={[styles.modalBtn, { backgroundColor: colors.surfaceAlt }]}
+                >
                   <Text style={{ color: colors.text, fontWeight: '600' }}>{t.common.cancel}</Text>
                 </Pressable>
-                <Pressable onPress={handleCheckInSubmit} style={[styles.modalBtn, { backgroundColor: colors.primary }]}>
+                <Pressable
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    handleCheckInSubmit();
+                  }}
+                  style={[styles.modalBtn, { backgroundColor: colors.primary }]}
+                >
                   <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>{t.lock.checkInSubmit}</Text>
                 </Pressable>
               </View>
             </View>
           </LiquidGlass>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Emergency Confirm Modal */}
@@ -2106,7 +2228,49 @@ const styles = StyleSheet.create({
   sheetSubmitText: { fontSize: 16, fontWeight: '800', color: '#FFFFFF' },
   modalOverlay: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 20 },
   modalGlass: { width: '100%', maxWidth: 380 },
-  modalInput: { borderRadius: 12, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14 },
+  modalInput: { borderRadius: 12, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15 },
+  kbDonePill: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999 },
+  customPreviewBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  timeUnitBox: {
+    flex: 1,
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 10,
+    alignItems: 'center',
+    gap: 8,
+  },
+  timeUnitInput: {
+    width: '100%',
+    minHeight: 46,
+    borderRadius: 12,
+    borderWidth: 1,
+    fontSize: 20,
+    fontWeight: '800',
+    textAlign: 'center',
+    paddingHorizontal: 6,
+    paddingVertical: 8,
+  },
+  unitStepRow: {
+    flexDirection: 'row',
+    width: '100%',
+    gap: 6,
+  },
+  unitStepBtn: {
+    flex: 1,
+    height: 32,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   modalActions: { flexDirection: 'row', gap: 10, marginTop: 6 },
   modalBtn: { flex: 1, paddingVertical: 11, borderRadius: 12, alignItems: 'center' },
   previewImg: { width: '100%', height: 140, borderRadius: 12 },
