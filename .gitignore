@@ -2,8 +2,8 @@ node_modules/
 .expo/
 dist/
 dist-web/
-ios/
-android/
+/ios/
+/android/
 web-build/
 *.jks
 *.p8
