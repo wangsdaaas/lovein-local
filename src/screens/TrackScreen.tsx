@@ -11,6 +11,7 @@ import {
   verifyStepsAgainstDistance,
 } from '../native/localTrack';
 import { RouteSvgPreview } from '../components/RouteSvgPreview';
+import { LiquidGlass } from '../components/LiquidGlass';
 import { formatDateTime, formatDurationCompact } from '../core/format';
 
 export const TrackScreen: React.FC = () => {
@@ -225,8 +226,10 @@ export const TrackScreen: React.FC = () => {
 
   return (
     <ScrollView
-      style={[styles.container, { backgroundColor: colors.bg }]}
+      style={styles.container}
       contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}
     >
       <Text style={[styles.screenTitle, { color: colors.text }]}>{t.track.title}</Text>
       <Text style={[styles.screenSub, { color: colors.textMuted }]}>{t.track.subtitle}</Text>
@@ -241,7 +244,7 @@ export const TrackScreen: React.FC = () => {
       ) : null}
 
       {/* Recorder Card */}
-      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: recording ? colors.primary : colors.border }]}>
+      <LiquidGlass contentStyle={styles.cardInner}>
         <View style={styles.chipRow}>
           {(['run', 'walk', 'ride', 'hike'] as TrackActivityType[]).map((tp) => {
             const sel = activityType === tp;
@@ -348,10 +351,10 @@ export const TrackScreen: React.FC = () => {
             </Pressable>
           </View>
         )}
-      </View>
+      </LiquidGlass>
 
       {/* Local Privacy Trimming Settings */}
-      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      <LiquidGlass contentStyle={styles.cardInner}>
         <Text style={[styles.cardTitle, { color: colors.text }]}>{t.track.privacyCardTitle}</Text>
         <Text style={[styles.smallLabel, { color: colors.textSecondary }]}>
           {t.track.trimRadius}: {settings.trackTrimRadiusMeters} {t.common.meters}
@@ -420,10 +423,10 @@ export const TrackScreen: React.FC = () => {
             </Pressable>
           </View>
         ))}
-      </View>
+      </LiquidGlass>
 
       {/* Track History */}
-      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      <LiquidGlass contentStyle={styles.cardInner}>
         <Text style={[styles.cardTitle, { color: colors.text }]}>
           {t.track.history} ({tracks.length})
         </Text>
@@ -458,18 +461,18 @@ export const TrackScreen: React.FC = () => {
             </View>
           ))
         )}
-      </View>
+      </LiquidGlass>
     </ScrollView>
   );
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  content: { padding: 16, paddingBottom: 110, gap: 12, maxWidth: 720, width: '100%', alignSelf: 'center' },
+  container: { flex: 1, backgroundColor: 'transparent' },
+  content: { padding: 16, paddingBottom: 120, gap: 12, maxWidth: 720, width: '100%', alignSelf: 'center' },
   screenTitle: { fontSize: 22, fontWeight: '800' },
   screenSub: { fontSize: 12, lineHeight: 18 },
-  bonusBanner: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 11, borderRadius: 12, borderWidth: 1 },
-  card: { borderRadius: 18, borderWidth: 1, padding: 16, gap: 10 },
+  bonusBanner: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 11, borderRadius: 14, borderWidth: 1 },
+  cardInner: { padding: 16, gap: 10 },
   cardTitle: { fontSize: 16, fontWeight: '700' },
   smallLabel: { fontSize: 12, fontWeight: '600' },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

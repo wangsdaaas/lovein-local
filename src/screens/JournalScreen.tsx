@@ -14,6 +14,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useApp } from '../core/store';
 import { JournalEntry, JournalMood } from '../core/types';
 import { formatDateTime, formatDurationCompact, pickLocalImageDataUri } from '../core/format';
+import { LiquidGlass } from '../components/LiquidGlass';
 
 export const JournalScreen: React.FC = () => {
   const { colors, t, journal, addJournalEntry, unsealJournalEntry, deleteJournalEntry } = useApp();
@@ -158,8 +159,10 @@ export const JournalScreen: React.FC = () => {
 
   return (
     <ScrollView
-      style={[styles.container, { backgroundColor: colors.bg }]}
+      style={styles.container}
       contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}
     >
       <View style={styles.headerRow}>
         <View style={{ flex: 1 }}>
@@ -177,7 +180,7 @@ export const JournalScreen: React.FC = () => {
 
       {/* Composer */}
       {showComposer ? (
-        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.primary }]}>
+        <LiquidGlass contentStyle={styles.cardInner}>
           <TextInput
             value={title}
             onChangeText={setTitle}
@@ -297,35 +300,31 @@ export const JournalScreen: React.FC = () => {
           >
             <Text style={[styles.primaryBtnText, { color: colors.primaryText }]}>{t.journal.saveEntry}</Text>
           </Pressable>
-        </View>
+        </LiquidGlass>
       ) : null}
 
       {/* Search */}
-      <TextInput
-        value={search}
-        onChangeText={setSearch}
-        placeholder={t.journal.searchPlaceholder}
-        placeholderTextColor={colors.textMuted}
-        style={[
-          styles.searchInput,
-          { backgroundColor: colors.surface, borderColor: colors.border, color: colors.text },
-        ]}
-      />
+      <LiquidGlass variant="pill">
+        <TextInput
+          value={search}
+          onChangeText={setSearch}
+          placeholder={t.journal.searchPlaceholder}
+          placeholderTextColor={colors.textMuted}
+          style={[styles.searchInput, { color: colors.text }]}
+        />
+      </LiquidGlass>
 
       {/* Entries list */}
       {filtered.length === 0 ? (
-        <View style={[styles.emptyCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <LiquidGlass contentStyle={styles.emptyCard}>
           <Ionicons name="book-outline" size={32} color={colors.textMuted} />
           <Text style={{ fontSize: 13, color: colors.textMuted, textAlign: 'center' }}>{t.journal.empty}</Text>
-        </View>
+        </LiquidGlass>
       ) : (
         filtered.map((entry) => {
           const revealed = revealedMap[entry.id];
           return (
-            <View
-              key={entry.id}
-              style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}
-            >
+            <LiquidGlass key={entry.id} contentStyle={styles.cardInner}>
               <View style={styles.entryHead}>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.entryTitle, { color: colors.text }]}>
@@ -389,7 +388,7 @@ export const JournalScreen: React.FC = () => {
                   ))}
                 </View>
               ) : null}
-            </View>
+            </LiquidGlass>
           );
         })
       )}
@@ -398,16 +397,16 @@ export const JournalScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  content: { padding: 16, paddingBottom: 110, gap: 12, maxWidth: 720, width: '100%', alignSelf: 'center' },
+  container: { flex: 1, backgroundColor: 'transparent' },
+  content: { padding: 16, paddingBottom: 120, gap: 12, maxWidth: 720, width: '100%', alignSelf: 'center' },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   screenTitle: { fontSize: 22, fontWeight: '800' },
   screenSub: { fontSize: 12, marginTop: 2 },
-  newBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 9, borderRadius: 12 },
+  newBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 13, paddingVertical: 9, borderRadius: 999 },
   newBtnText: { fontSize: 12, fontWeight: '700' },
-  card: { borderRadius: 18, borderWidth: 1, padding: 16, gap: 10 },
+  cardInner: { padding: 16, gap: 10 },
   input: { borderRadius: 12, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14 },
-  searchInput: { borderRadius: 14, borderWidth: 1, paddingHorizontal: 14, paddingVertical: 10, fontSize: 14 },
+  searchInput: { paddingHorizontal: 16, paddingVertical: 11, fontSize: 14 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
   chip: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999, borderWidth: 1 },
   mediaRow: { flexDirection: 'row', gap: 8 },
@@ -422,10 +421,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  primaryBtn: { paddingVertical: 12, borderRadius: 13, alignItems: 'center' },
+  primaryBtn: { paddingVertical: 12, borderRadius: 999, alignItems: 'center' },
   primaryBtnText: { fontSize: 14, fontWeight: '700' },
   previewImg: { width: '100%', height: 150, borderRadius: 12 },
-  emptyCard: { borderRadius: 18, borderWidth: 1, padding: 28, alignItems: 'center', gap: 10 },
+  emptyCard: { padding: 28, alignItems: 'center', gap: 10 },
   entryHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   entryTitle: { fontSize: 15, fontWeight: '700' },
   entryMeta: { fontSize: 11, marginTop: 2 },

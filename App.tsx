@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { AppProvider, useApp } from './src/core/store';
+import { AmbientBackdrop } from './src/components/AmbientBackdrop';
 import { DynamicIslandPill } from './src/components/DynamicIslandPill';
 import { AppLockOverlay } from './src/components/AppLockOverlay';
 import { LiquidGlass } from './src/components/LiquidGlass';
@@ -17,6 +18,7 @@ type TabKey = 'home' | 'journal' | 'lock' | 'track' | 'settings';
 
 const MainShell: React.FC = () => {
   const { ready, colors, isDark, settings, activeLock } = useApp();
+  const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<TabKey>('home');
   const [autoOpenLockCreator, setAutoOpenLockCreator] = useState(false);
 
@@ -31,7 +33,7 @@ const MainShell: React.FC = () => {
   }
 
   const hasBlueHero = tab === 'home' || tab === 'lock';
-  const topSafeBg = hasBlueHero ? (isDark ? '#1A52B8' : '#3B8CFF') : colors.bg;
+  const topSafeBg = hasBlueHero ? (isDark ? '#1A52B8' : '#3C8DFF') : 'transparent';
 
   const openLockView = (openCreator = false) => {
     setAutoOpenLockCreator(Boolean(openCreator && !activeLock));
@@ -46,10 +48,18 @@ const MainShell: React.FC = () => {
   ) => {
     const active = tab === key;
     return (
-      <Pressable key={key} onPress={() => setTab(key)} style={styles.tabItem}>
+      <Pressable
+        key={key}
+        hitSlop={6}
+        onPress={() => setTab(key)}
+        style={[
+          styles.tabItem,
+          active && { backgroundColor: colors.primarySoft },
+        ]}
+      >
         <Ionicons
           name={active ? activeIcon : icon}
-          size={21}
+          size={20}
           color={active ? colors.primary : colors.textMuted}
         />
         <Text
@@ -69,30 +79,35 @@ const MainShell: React.FC = () => {
 
   const centerOrbShadow: Record<string, unknown> =
     Platform.OS === 'web'
-      ? { boxShadow: '0 8px 22px rgba(37, 117, 252, 0.42), inset 0 1px 2px rgba(255,255,255,0.65)' }
+      ? { boxShadow: '0 10px 26px rgba(37, 117, 252, 0.45), inset 0 1.5px 2px rgba(255,255,255,0.75)' }
       : {
-          shadowColor: '#2575FC',
-          shadowOpacity: 0.42,
-          shadowRadius: 12,
+          shadowColor: '#1E64D8',
+          shadowOpacity: 0.44,
+          shadowRadius: 14,
           shadowOffset: { width: 0, height: 6 },
-          elevation: 8,
+          elevation: 10,
         };
 
   return (
-    <SafeAreaView style={[styles.root, { backgroundColor: topSafeBg }]} edges={['top']}>
+    <View style={styles.root}>
+      {/* Full-bleed atmospheric blue-white mesh backdrop behind ALL screens for true Liquid Glass refraction */}
+      <AmbientBackdrop />
+
       <StatusBar style={hasBlueHero || isDark ? 'light' : 'dark'} />
+
+      {/* Top safe-area inset bar matching blue hero or transparent mesh */}
+      <View style={{ height: insets.top, backgroundColor: topSafeBg }} />
 
       {/* Persistent Dynamic Island / Live Activity Pill */}
       <DynamicIslandPill onPress={() => openLockView(false)} />
 
-      {/* Active Screen */}
-      <View style={[styles.body, { backgroundColor: colors.bg }]}>
+      {/* Active Screen Container (transparent so AmbientBackdrop shines through LiquidGlass surfaces) */}
+      <View style={styles.body}>
         {tab === 'home' && (
           <HomeScreen
             onOpenLock={openLockView}
             onOpenJournal={() => setTab('journal')}
             onOpenTrack={() => setTab('track')}
-            onOpenSettings={() => setTab('settings')}
           />
         )}
         {tab === 'lock' && (
@@ -107,56 +122,64 @@ const MainShell: React.FC = () => {
         {tab === 'settings' && <SettingsScreen />}
       </View>
 
-      {/* Floating Liquid Glass Bottom Navigation Bar (4 tabs + center '+' lock orb; no standalone BLE tab) */}
-      <View style={styles.floatingDockOuter} pointerEvents="box-none">
-        <SafeAreaView edges={['bottom']} style={styles.floatingDockSafe}>
-          <View style={styles.dockAnchor}>
-            <LiquidGlass variant="pill" intensity={50} style={styles.floatingBar}>
-              <View style={styles.tabBarRow}>
-                {renderTabButton('home', isZh ? '首页' : 'Home', 'home-outline', 'home')}
-                {renderTabButton('journal', isZh ? '日记' : 'Journal', 'book-outline', 'book')}
+      {/* Floating Liquid Glass Bottom Navigation Dock (100% inside UIKit hit-test bounds!) */}
+      <View
+        style={[
+          styles.floatingDockOuter,
+          { paddingBottom: Math.max(10, insets.bottom + 4) },
+        ]}
+        pointerEvents="box-none"
+      >
+        <View style={styles.dockAnchor} pointerEvents="box-none">
+          <LiquidGlass variant="dock" intensity={68} style={styles.floatingBar}>
+            <View style={styles.tabBarRow}>
+              {renderTabButton('home', isZh ? '首页' : 'Home', 'home-outline', 'home')}
+              {renderTabButton('journal', isZh ? '日记' : 'Journal', 'book-outline', 'book')}
 
-                {/* Spacer for elevated center orb */}
-                <View style={{ width: 64 }} />
+              {/* Spacer for elevated center orb */}
+              <View style={{ width: 68 }} />
 
-                {renderTabButton('track', isZh ? '轨迹' : 'Track', 'walk-outline', 'walk')}
-                {renderTabButton('settings', isZh ? '我的' : 'Me', 'person-outline', 'person')}
-              </View>
-            </LiquidGlass>
+              {renderTabButton('track', isZh ? '轨迹' : 'Track', 'walk-outline', 'walk')}
+              {renderTabButton('settings', isZh ? '我的' : 'Me', 'person-outline', 'person')}
+            </View>
+          </LiquidGlass>
 
-            {/* Elevated Liquid Glass '+' / Lock Orb (matching screenshot 2) */}
-            <Pressable
-              onPress={() => openLockView(!activeLock)}
-              style={[
-                styles.centerOrb,
-                { backgroundColor: colors.primary },
-                centerOrbShadow,
-              ]}
-            >
-              <Ionicons
-                name={activeLock ? 'lock-closed' : 'add'}
-                size={activeLock ? 24 : 30}
-                color="#FFFFFF"
+          {/* Elevated Liquid Glass '+' / Lock Orb — positioned at top: 0 inside paddingTop: 18 dockAnchor so 100% of orb is inside iOS hit bounds */}
+          <Pressable
+            hitSlop={6}
+            onPress={() => openLockView(!activeLock)}
+            style={({ pressed }) => [
+              styles.centerOrb,
+              {
+                backgroundColor: colors.primary,
+                transform: [{ scale: pressed ? 0.94 : 1 }],
+              },
+              centerOrbShadow,
+            ]}
+          >
+            <Ionicons
+              name={activeLock ? 'lock-closed' : 'add'}
+              size={activeLock ? 24 : 30}
+              color="#FFFFFF"
+            />
+            {activeLock ? (
+              <View
+                style={[
+                  styles.orbLiveDot,
+                  {
+                    backgroundColor:
+                      activeLock.status === 'ready_to_unlock' ? '#4ADE80' : '#FBBF24',
+                  },
+                ]}
               />
-              {activeLock ? (
-                <View
-                  style={[
-                    styles.orbLiveDot,
-                    {
-                      backgroundColor:
-                        activeLock.status === 'ready_to_unlock' ? '#4ADE80' : '#FBBF24',
-                    },
-                  ]}
-                />
-              ) : null}
-            </Pressable>
-          </View>
-        </SafeAreaView>
+            ) : null}
+          </Pressable>
+        </View>
       </View>
 
       {/* Full-screen App Privacy Lock & Background Blur Curtain */}
       <AppLockOverlay />
-    </SafeAreaView>
+    </View>
   );
 };
 
@@ -178,9 +201,11 @@ const styles = StyleSheet.create({
   },
   root: {
     flex: 1,
+    position: 'relative',
   },
   body: {
     flex: 1,
+    backgroundColor: 'transparent',
   },
   floatingDockOuter: {
     position: 'absolute',
@@ -189,16 +214,14 @@ const styles = StyleSheet.create({
     bottom: 0,
     alignItems: 'center',
     paddingHorizontal: 14,
-    paddingBottom: 10,
-  },
-  floatingDockSafe: {
-    width: '100%',
-    maxWidth: 460,
   },
   dockAnchor: {
+    width: '100%',
+    maxWidth: 460,
+    paddingTop: 18,
     position: 'relative',
     alignItems: 'center',
-    justifyContent: 'center',
+    justifyContent: 'flex-end',
   },
   floatingBar: {
     width: '100%',
@@ -207,28 +230,32 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-around',
-    paddingVertical: 10,
+    paddingVertical: 7,
     paddingHorizontal: 8,
   },
   tabItem: {
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 3,
-    minWidth: 56,
+    gap: 2,
+    minWidth: 58,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 999,
   },
   tabLabel: {
     fontSize: 11,
   },
   centerOrb: {
     position: 'absolute',
-    top: -16,
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    borderWidth: 2,
-    borderColor: 'rgba(255, 255, 255, 0.85)',
+    top: 0,
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    borderWidth: 2.2,
+    borderColor: 'rgba(255, 255, 255, 0.90)',
     alignItems: 'center',
     justifyContent: 'center',
+    zIndex: 10,
   },
   orbLiveDot: {
     position: 'absolute',

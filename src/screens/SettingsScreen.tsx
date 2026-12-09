@@ -18,6 +18,7 @@ import { LocalSealed } from '../native/localSealed';
 import { LocalLive } from '../native/localLive';
 import { LocalTrack } from '../native/localTrack';
 import { LocalStorage } from '../native/localStorage';
+import { LiquidGlass } from '../components/LiquidGlass';
 import { formatBytes } from '../core/format';
 
 export const SettingsScreen: React.FC = () => {
@@ -113,8 +114,10 @@ export const SettingsScreen: React.FC = () => {
 
   return (
     <ScrollView
-      style={[styles.container, { backgroundColor: colors.bg }]}
+      style={styles.container}
       contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}
     >
       <Text style={[styles.screenTitle, { color: colors.text }]}>{t.settings.title}</Text>
 
@@ -128,7 +131,7 @@ export const SettingsScreen: React.FC = () => {
       ) : null}
 
       {/* App Privacy Lock Section */}
-      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      <LiquidGlass contentStyle={styles.cardInner}>
         <View style={styles.sectionHead}>
           <Ionicons name="shield-checkmark-outline" size={18} color={colors.primary} />
           <Text style={[styles.cardTitle, { color: colors.text }]}>{t.settings.appLockSection}</Text>
@@ -232,10 +235,10 @@ export const SettingsScreen: React.FC = () => {
             );
           })}
         </View>
-      </View>
+      </LiquidGlass>
 
       {/* Appearance & Language */}
-      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      <LiquidGlass contentStyle={styles.cardInner}>
         <View style={styles.sectionHead}>
           <Ionicons name="color-palette-outline" size={18} color={colors.primary} />
           <Text style={[styles.cardTitle, { color: colors.text }]}>{t.settings.appearanceSection}</Text>
@@ -307,10 +310,10 @@ export const SettingsScreen: React.FC = () => {
             onValueChange={(v) => updateSettings({ liveActivityEnabled: v })}
           />
         </View>
-      </View>
+      </LiquidGlass>
 
       {/* Storage & Cache */}
-      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      <LiquidGlass contentStyle={styles.cardInner}>
         <View style={styles.sectionHead}>
           <Ionicons name="server-outline" size={18} color={colors.primary} />
           <Text style={[styles.cardTitle, { color: colors.text }]}>{t.settings.storageSection}</Text>
@@ -355,10 +358,10 @@ export const SettingsScreen: React.FC = () => {
             {t.settings.clearCacheBtn}
           </Text>
         </Pressable>
-      </View>
+      </LiquidGlass>
 
       {/* Backup & Data Ownership */}
-      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      <LiquidGlass contentStyle={styles.cardInner}>
         <View style={styles.sectionHead}>
           <Ionicons name="archive-outline" size={18} color={colors.primary} />
           <Text style={[styles.cardTitle, { color: colors.text }]}>{t.settings.backupSection}</Text>
@@ -392,10 +395,10 @@ export const SettingsScreen: React.FC = () => {
             {t.settings.wipeAll}
           </Text>
         </Pressable>
-      </View>
+      </LiquidGlass>
 
       {/* Native Architecture Status */}
-      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      <LiquidGlass contentStyle={styles.cardInner}>
         <Text style={[styles.cardTitle, { color: colors.text }]}>{t.settings.architectureNote}</Text>
         {[
           { name: 'LocalAppLock (PBKDF2 / Face ID)', native: LocalAppLock.isNativeAvailable },
@@ -418,12 +421,13 @@ export const SettingsScreen: React.FC = () => {
             </Text>
           </View>
         ))}
-      </View>
+      </LiquidGlass>
 
       {/* PIN Setup Modal */}
-      <Modal visible={showPinModal} transparent animationType="fade">
+      <Modal visible={showPinModal} transparent animationType="fade" onRequestClose={() => setShowPinModal(false)}>
         <View style={[styles.modalOverlay, { backgroundColor: colors.overlayBg }]}>
-          <View style={[styles.modalCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setShowPinModal(false)} />
+          <LiquidGlass variant="card" intensity={72} style={styles.modalCardWrap} contentStyle={styles.modalCardInner}>
             <Text style={[styles.cardTitle, { color: colors.text }]}>{t.settings.pinSetupTitle}</Text>
             <Text style={{ fontSize: 12, color: colors.textMuted, marginVertical: 8 }}>
               {t.settings.pinSetupDesc}
@@ -473,14 +477,15 @@ export const SettingsScreen: React.FC = () => {
                 <Text style={{ color: colors.primaryText, fontWeight: '700' }}>{t.common.save}</Text>
               </Pressable>
             </View>
-          </View>
+          </LiquidGlass>
         </View>
       </Modal>
 
       {/* Export / Import Backup Modal */}
-      <Modal visible={Boolean(showBackupModal)} transparent animationType="fade">
+      <Modal visible={Boolean(showBackupModal)} transparent animationType="fade" onRequestClose={() => setShowBackupModal(null)}>
         <View style={[styles.modalOverlay, { backgroundColor: colors.overlayBg }]}>
-          <View style={[styles.modalCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setShowBackupModal(null)} />
+          <LiquidGlass variant="card" intensity={72} style={styles.modalCardWrap} contentStyle={styles.modalCardInner}>
             <Text style={[styles.cardTitle, { color: colors.text, marginBottom: 10 }]}>
               {showBackupModal === 'export' ? t.settings.exportJson : t.settings.importJson}
             </Text>
@@ -517,14 +522,15 @@ export const SettingsScreen: React.FC = () => {
                 </Pressable>
               ) : null}
             </View>
-          </View>
+          </LiquidGlass>
         </View>
       </Modal>
 
       {/* Wipe Confirm Modal */}
-      <Modal visible={showWipeModal} transparent animationType="fade">
+      <Modal visible={showWipeModal} transparent animationType="fade" onRequestClose={() => setShowWipeModal(false)}>
         <View style={[styles.modalOverlay, { backgroundColor: colors.overlayBg }]}>
-          <View style={[styles.modalCard, { backgroundColor: colors.surface, borderColor: colors.danger }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setShowWipeModal(false)} />
+          <LiquidGlass variant="card" intensity={72} style={styles.modalCardWrap} contentStyle={styles.modalCardInner}>
             <Text style={[styles.cardTitle, { color: colors.danger }]}>{t.settings.wipeAll}</Text>
             <Text style={{ fontSize: 13, color: colors.textSecondary, marginVertical: 12 }}>
               {t.settings.wipeConfirm}
@@ -548,7 +554,7 @@ export const SettingsScreen: React.FC = () => {
                 <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>{t.common.confirm}</Text>
               </Pressable>
             </View>
-          </View>
+          </LiquidGlass>
         </View>
       </Modal>
     </ScrollView>
@@ -556,11 +562,11 @@ export const SettingsScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  content: { padding: 16, paddingBottom: 110, gap: 12, maxWidth: 720, width: '100%', alignSelf: 'center' },
+  container: { flex: 1, backgroundColor: 'transparent' },
+  content: { padding: 16, paddingBottom: 120, gap: 12, maxWidth: 720, width: '100%', alignSelf: 'center' },
   screenTitle: { fontSize: 22, fontWeight: '800' },
-  toast: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12, borderRadius: 12, borderWidth: 1 },
-  card: { borderRadius: 18, borderWidth: 1, padding: 16, gap: 10 },
+  toast: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12, borderRadius: 14, borderWidth: 1 },
+  cardInner: { padding: 16, gap: 10 },
   sectionHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   cardTitle: { fontSize: 16, fontWeight: '700' },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
@@ -571,6 +577,7 @@ const styles = StyleSheet.create({
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, borderWidth: 1 },
   modalOverlay: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 20 },
-  modalCard: { width: '100%', maxWidth: 420, borderRadius: 20, borderWidth: 1, padding: 20, gap: 8 },
+  modalCardWrap: { width: '100%', maxWidth: 420 },
+  modalCardInner: { padding: 20, gap: 8 },
   input: { borderRadius: 12, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14 },
 });
