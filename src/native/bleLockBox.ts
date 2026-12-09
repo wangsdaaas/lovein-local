@@ -153,6 +153,7 @@ interface NativeBleDevice {
   localName?: string | null;
   rssi?: number | null;
   serviceUUIDs?: string[] | null;
+  isConnected(): Promise<boolean>;
   connect(): Promise<NativeBleDevice>;
   discoverAllServicesAndCharacteristics(): Promise<NativeBleDevice>;
   services(): Promise<NativeBleService[]>;
@@ -170,6 +171,7 @@ interface NativeBleManagerLike {
   ): void;
   stopDeviceScan(): void;
   connectToDevice(deviceId: string): Promise<NativeBleDevice>;
+  isDeviceConnected(deviceId: string): Promise<boolean>;
   cancelDeviceConnection(deviceId: string): Promise<NativeBleDevice>;
 }
 
@@ -490,6 +492,103 @@ export async function connectScannedBleDevice(target: BleScannedDevice): Promise
 
 export const connectWindowsBleDevice = connectScannedBleDevice;
 
+/**
+ * Verify whether a paired BLE lockbox currently has an active live GATT link
+ * (never trusting stale AsyncStorage `connected: true` after app restart or sleep).
+ */
+export async function checkBleDeviceLiveConnection(device: BleDeviceState): Promise<boolean> {
+  if (device.source === 'simulated') {
+    return device.connected;
+  }
+  if (device.source === 'native_ble') {
+    const mgr = getNativeBleManager();
+    if (!mgr) return false;
+    try {
+      const alive = await mgr.isDeviceConnected(device.id);
+      if (!alive) {
+        liveNativeDevices.delete(device.id);
+      }
+      return alive;
+    } catch {
+      return false;
+    }
+  }
+  if (device.source === 'web_bluetooth') {
+    const dev = liveWebDevices.get(device.id);
+    return Boolean(dev?.gatt?.connected);
+  }
+  if (device.source === 'win_bridge') {
+    const bridgeUp = await checkWindowsBleBridge();
+    if (!bridgeUp) return false;
+    const readUuid = device.protocol?.readCharUuid || '0000ffe2-0000-1000-8000-00805f9b34fb';
+    const probe = await readWindowsBleChar(device.id, readUuid);
+    return probe.ok;
+  }
+  return false;
+}
+
+/**
+ * Re-establish a live GATT link to a previously paired BLE lockbox before manual unlock.
+ */
+export async function reconnectPairedBleDevice(device: BleDeviceState): Promise<BleDeviceState> {
+  if (device.source === 'simulated') {
+    await new Promise((r) => setTimeout(r, 220));
+    return {
+      ...device,
+      connected: true,
+      lastCommand: 'RECONNECTED',
+      lastUpdatedAt: Date.now(),
+    };
+  }
+
+  if (device.source === 'native_ble') {
+    liveNativeDevices.delete(device.id);
+    const reconnected = await connectScannedBleDevice({
+      address: device.id,
+      name: device.name,
+      hasName: true,
+      rssi: device.rssi,
+      serviceUuids: device.protocol?.serviceUuid ? [device.protocol.serviceUuid] : [],
+      manufacturerData: {},
+    });
+    return {
+      ...reconnected,
+      protocol: device.protocol ?? reconnected.protocol,
+    };
+  }
+
+  if (device.source === 'win_bridge') {
+    const reconnected = await connectScannedBleDevice({
+      address: device.id,
+      name: device.name,
+      hasName: true,
+      rssi: device.rssi,
+      serviceUuids: device.protocol?.serviceUuid ? [device.protocol.serviceUuid] : [],
+      manufacturerData: {},
+    });
+    return {
+      ...reconnected,
+      protocol: device.protocol ?? reconnected.protocol,
+    };
+  }
+
+  if (device.source === 'web_bluetooth') {
+    const dev = liveWebDevices.get(device.id);
+    if (dev?.gatt) {
+      await dev.gatt.connect();
+      return {
+        ...device,
+        connected: Boolean(dev.gatt.connected),
+        lastCommand: 'RECONNECTED',
+        lastUpdatedAt: Date.now(),
+      };
+    }
+    throw new Error('Web Bluetooth 会话已过期，请点击下方「重新扫描附近锁盒」连接。');
+  }
+
+  return { ...device, connected: true, lastUpdatedAt: Date.now() };
+}
+
 export async function readBleCharacteristic(
   device: BleDeviceState,
   charUuid: string
@@ -765,30 +864,62 @@ export async function sendRawHexToBleDevice(
   if (device.source === 'native_ble') {
     const mgr = getNativeBleManager();
     let nativeDev = liveNativeDevices.get(device.id);
-    try {
-      if (!nativeDev && mgr) {
-        const c = await mgr.connectToDevice(device.id);
-        nativeDev = await c.discoverAllServicesAndCharacteristics();
-        liveNativeDevices.set(device.id, nativeDev);
+    const ensureConnected = async (): Promise<NativeBleDevice> => {
+      if (nativeDev) {
+        try {
+          const alive = await nativeDev.isConnected();
+          if (alive) return nativeDev;
+        } catch {
+          // Stale handle; fall through to reconnect
+        }
+        liveNativeDevices.delete(device.id);
       }
-      if (!nativeDev) return { ok: false, payloadHex, error: 'Native BLE device unavailable' };
+      if (!mgr) throw new Error('Native BLE manager unavailable');
+      const c = await mgr.connectToDevice(device.id);
+      const discovered = await c.discoverAllServicesAndCharacteristics();
+      liveNativeDevices.set(device.id, discovered);
+      nativeDev = discovered;
+      return discovered;
+    };
+
+    const writeOnce = async (target: NativeBleDevice) => {
       const b64 = bytesToBase64(frame);
       if (proto.writeWithoutResponse) {
-        await nativeDev.writeCharacteristicWithoutResponseForService(
+        await target.writeCharacteristicWithoutResponseForService(
           normalizeUuid(proto.serviceUuid),
           normalizeUuid(proto.writeCharUuid),
           b64
         );
       } else {
-        await nativeDev.writeCharacteristicWithResponseForService(
+        await target.writeCharacteristicWithResponseForService(
           normalizeUuid(proto.serviceUuid),
           normalizeUuid(proto.writeCharUuid),
           b64
         );
       }
+    };
+
+    try {
+      const target = await ensureConnected();
+      await writeOnce(target);
       return { ok: true, payloadHex };
-    } catch (e) {
-      return { ok: false, payloadHex, error: e instanceof Error ? e.message : String(e) };
+    } catch (firstErr) {
+      // Retry once after dropping stale peripheral handle (handles iOS BLE sleep reconnect)
+      liveNativeDevices.delete(device.id);
+      nativeDev = undefined;
+      try {
+        const retried = await ensureConnected();
+        await writeOnce(retried);
+        return { ok: true, payloadHex };
+      } catch (retryErr) {
+        const msg =
+          retryErr instanceof Error
+            ? retryErr.message
+            : firstErr instanceof Error
+              ? firstErr.message
+              : String(retryErr);
+        return { ok: false, payloadHex, error: msg };
+      }
     }
   }
 

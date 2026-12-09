@@ -19,6 +19,7 @@ import { formatCountdown, formatDateTime, pickLocalImageDataUri } from '../core/
 import { LiquidGlass } from '../components/LiquidGlass';
 import { DualArcLockDial, LockDifficulty } from '../components/DualArcLockDial';
 import { BleConnectPanel } from '../components/BleConnectModal';
+import { BleUnlockControlModal, BleUnlockMode } from '../components/BleUnlockControlModal';
 
 interface Props {
   onBack?: () => void;
@@ -139,7 +140,18 @@ export const LockScreen: React.FC<Props> = ({
   const [checkInNote, setCheckInNote] = useState('');
   const [checkInPhoto, setCheckInPhoto] = useState<string | null>(null);
   const [showEmergencyModal, setShowEmergencyModal] = useState(false);
-  const [revealedModal, setRevealedModal] = useState<{ title: string; content: string; isPhoto: boolean } | null>(null);
+  const [revealedModal, setRevealedModal] = useState<{
+    title: string;
+    content: string;
+    isPhoto: boolean;
+    bleDeviceId?: string;
+    bleDeviceName?: string;
+  } | null>(null);
+  const [bleUnlockConsole, setBleUnlockConsole] = useState<{
+    mode: BleUnlockMode;
+    deviceId?: string;
+    deviceName?: string;
+  } | null>(null);
 
   const scallopedPath = useMemo(() => buildScallopedCirclePath(125, 125, 86, 36, 2.3), []);
   const selectedBleDevice = useMemo(
@@ -225,25 +237,46 @@ export const LockScreen: React.FC<Props> = ({
   };
 
   const handleCompleteUnlock = async () => {
+    // When a Bluetooth lockbox is bound, NEVER fire a single blind pulse and exit —
+    // open the Bluetooth Unlock Control Console so the user verifies connection and unlocks manually!
+    if (activeLock?.boundBleDeviceId) {
+      setBleUnlockConsole({
+        mode: 'session_complete',
+        deviceId: activeLock.boundBleDeviceId,
+        deviceName: activeLock.boundBleDeviceName,
+      });
+      return;
+    }
+
     const wasPhoto = activeLock?.sealedBox?.kind === 'photo';
     const sessionTitle = activeLock?.title ?? t.lock.unsealedTitle;
-    const boundName = activeLock?.boundBleDeviceName;
     const revealed = await completeAndUnsealLock();
-    if (boundName) {
-      showToast(
-        isZh
-          ? `已向「${boundName}」发送开锁指令 (01 06)，请在约 6 秒自动回锁前开盒`
-          : `Sent unlock command (01 06) to ${boundName} — open before auto-relock`
-      );
-    }
     if (revealed) {
       setRevealedModal({
         title: sessionTitle,
         content: revealed,
         isPhoto: Boolean(wasPhoto || revealed.startsWith('data:image')),
       });
-    } else if (!boundName) {
+    } else {
       showToast(isZh ? '单调时钟校验通过，解锁完成' : 'Monotonic clock verified — unlocked');
+    }
+  };
+
+  const handleFinishSessionAfterBleUnlock = async () => {
+    const wasPhoto = activeLock?.sealedBox?.kind === 'photo';
+    const sessionTitle = activeLock?.title ?? t.lock.unsealedTitle;
+    const revealed = await completeAndUnsealLock({ skipAutoBleUnlock: true });
+    setBleUnlockConsole(null);
+    if (revealed) {
+      setTimeout(() => {
+        setRevealedModal({
+          title: sessionTitle,
+          content: revealed,
+          isPhoto: Boolean(wasPhoto || revealed.startsWith('data:image')),
+        });
+      }, 240);
+    } else {
+      showToast(isZh ? '本次锁定已完成 · 锁盒仍可在「上一把锁」中再次手动控制' : 'Lock session completed');
     }
   };
 
@@ -251,13 +284,28 @@ export const LockScreen: React.FC<Props> = ({
     setShowEmergencyModal(false);
     const wasPhoto = activeLock?.sealedBox?.kind === 'photo';
     const sessionTitle = activeLock?.title ?? t.lock.unsealedTitle;
-    const revealed = await emergencyBreakLock();
+    const boundId = activeLock?.boundBleDeviceId;
+    const boundName = activeLock?.boundBleDeviceName;
+    const revealed = await emergencyBreakLock({ skipAutoBleUnlock: Boolean(boundId) });
     if (revealed) {
-      setRevealedModal({
-        title: `${sessionTitle} (${t.lock.emergencyUnlock})`,
-        content: revealed,
-        isPhoto: Boolean(wasPhoto || revealed.startsWith('data:image')),
-      });
+      setTimeout(() => {
+        setRevealedModal({
+          title: `${sessionTitle} (${t.lock.emergencyUnlock})`,
+          content: revealed,
+          isPhoto: Boolean(wasPhoto || revealed.startsWith('data:image')),
+          bleDeviceId: boundId,
+          bleDeviceName: boundName,
+        });
+      }, 240);
+    } else if (boundId) {
+      // Wait for iOS alert modal dismiss before presenting the BLE unlock control sheet
+      setTimeout(() => {
+        setBleUnlockConsole({
+          mode: 'post_unlock',
+          deviceId: boundId,
+          deviceName: boundName,
+        });
+      }, 240);
     }
   };
 
@@ -508,7 +556,19 @@ export const LockScreen: React.FC<Props> = ({
               <View style={{ flex: 1 }}>
                 <Text style={styles.frostedTitle} numberOfLines={1}>
                   {activeLock.boundBleDeviceName
-                    ? `${activeLock.boundBleDeviceName} (${isZh ? '锁期拦截中' : 'Bound'})`
+                    ? `${activeLock.boundBleDeviceName} (${
+                        activeLock.status === 'ready_to_unlock'
+                          ? isZh
+                            ? '可手动解锁'
+                            : 'Ready'
+                          : activeHygieneUntil
+                            ? isZh
+                              ? '清洁窗口可开锁'
+                              : 'Hygiene Open'
+                            : isZh
+                              ? '锁期拦截中'
+                              : 'Bound'
+                      })`
                     : activeLock.sealedBox
                       ? isZh
                         ? `AES-256-GCM 已封存 · ${activeLock.sealedBox.label}`
@@ -525,7 +585,20 @@ export const LockScreen: React.FC<Props> = ({
                       : `Elapsed ${formatReadableDuration(activeLock.clockGuard?.verifiedElapsedMs ?? 0, false)}`}
                 </Text>
               </View>
-              {activeLock.sealedBox ? (
+              {activeLock.boundBleDeviceId && (activeLock.status === 'ready_to_unlock' || Boolean(activeHygieneUntil)) ? (
+                <Pressable
+                  onPress={() =>
+                    setBleUnlockConsole({
+                      mode: activeLock.status === 'ready_to_unlock' ? 'session_complete' : 'hygiene',
+                      deviceId: activeLock.boundBleDeviceId,
+                      deviceName: activeLock.boundBleDeviceName,
+                    })
+                  }
+                  style={styles.whiteMiniPill}
+                >
+                  <Text style={styles.whiteMiniPillText}>{isZh ? '开锁控制' : 'BLE Unlock'}</Text>
+                </Pressable>
+              ) : activeLock.sealedBox ? (
                 <Pressable
                   onPress={async () => {
                     const ok = await verifyActiveSeal();
@@ -542,7 +615,11 @@ export const LockScreen: React.FC<Props> = ({
           <LiquidGlass variant="hero" intensity={46} style={{ marginTop: 6 }}>
             <View style={styles.frostedCardInner}>
               <View style={styles.frostedIconBox}>
-                <Ionicons name="lock-closed-outline" size={18} color="#FFFFFF" />
+                <Ionicons
+                  name={lastLock.boundBleDeviceId ? 'bluetooth' : 'lock-closed-outline'}
+                  size={18}
+                  color="#FFFFFF"
+                />
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.frostedTitle}>{isZh ? '上一把锁' : 'Last Lock'}</Text>
@@ -552,12 +629,30 @@ export const LockScreen: React.FC<Props> = ({
                     : `Locked ${formatReadableDuration(lastLockDurMs, false)}`}
                 </Text>
               </View>
-              <Pressable
-                onPress={() => void handleRecordLastLockToJournal()}
-                style={styles.whiteMiniPill}
-              >
-                <Text style={styles.whiteMiniPillText}>{isZh ? '记到日记' : 'Save Note'}</Text>
-              </Pressable>
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                {lastLock.boundBleDeviceId ? (
+                  <Pressable
+                    onPress={() =>
+                      setBleUnlockConsole({
+                        mode: 'post_unlock',
+                        deviceId: lastLock.boundBleDeviceId,
+                        deviceName: lastLock.boundBleDeviceName,
+                      })
+                    }
+                    style={[styles.whiteMiniPill, { backgroundColor: '#E5FAEE' }]}
+                  >
+                    <Text style={[styles.whiteMiniPillText, { color: '#0E7C52' }]}>
+                      {isZh ? '蓝牙开锁' : 'Unlock'}
+                    </Text>
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  onPress={() => void handleRecordLastLockToJournal()}
+                  style={styles.whiteMiniPill}
+                >
+                  <Text style={styles.whiteMiniPillText}>{isZh ? '记到日记' : 'Save Note'}</Text>
+                </Pressable>
+              </View>
             </View>
           </LiquidGlass>
         ) : null}
@@ -579,7 +674,11 @@ export const LockScreen: React.FC<Props> = ({
             style={[styles.heroPrimaryWhiteBtn, { backgroundColor: '#E5FAEE' }]}
           >
             <Text style={[styles.heroPrimaryWhiteText, { color: '#0E7C52' }]}>
-              {t.lock.unsealAndUnlock}
+              {activeLock.boundBleDeviceId
+                ? isZh
+                  ? '连接蓝牙锁盒并手动解锁'
+                  : 'Connect & Manually Unlock Box'
+                : t.lock.unsealAndUnlock}
             </Text>
           </Pressable>
         ) : (
@@ -676,6 +775,26 @@ export const LockScreen: React.FC<Props> = ({
                   <Text style={styles.smallPillBtnText}>{isZh ? '我已锁回' : 'Relocked'}</Text>
                 </Pressable>
               </View>
+              {activeLock.boundBleDeviceId ? (
+                <Pressable
+                  onPress={() =>
+                    setBleUnlockConsole({
+                      mode: 'hygiene',
+                      deviceId: activeLock.boundBleDeviceId,
+                      deviceName: activeLock.boundBleDeviceName,
+                    })
+                  }
+                  style={[
+                    styles.hygieneBleBtn,
+                    { backgroundColor: colors.successSoft, borderColor: colors.success },
+                  ]}
+                >
+                  <Ionicons name="bluetooth" size={16} color={colors.success} />
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: colors.success }}>
+                    {isZh ? '连接蓝牙锁盒 · 手动控制开锁' : 'Connect & Manually Unlock BLE Box'}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           </LiquidGlass>
         ) : null}
@@ -764,7 +883,17 @@ export const LockScreen: React.FC<Props> = ({
                       </Text>
                     </View>
                     <Pressable
-                      onPress={async () => showToast((await startHygieneOpening()).message)}
+                      onPress={async () => {
+                        const r = await startHygieneOpening();
+                        showToast(r.message);
+                        if (r.ok && activeLock?.boundBleDeviceId) {
+                          setBleUnlockConsole({
+                            mode: 'hygiene',
+                            deviceId: activeLock.boundBleDeviceId,
+                            deviceName: activeLock.boundBleDeviceName,
+                          });
+                        }
+                      }}
                       style={[styles.smallPillBtn, { backgroundColor: colors.accent }]}
                     >
                       <Text style={styles.smallPillBtnText}>{isZh ? '申请清洁' : 'Open'}</Text>
@@ -1748,6 +1877,27 @@ export const LockScreen: React.FC<Props> = ({
                   </Text>
                 </View>
               )}
+              {revealedModal?.bleDeviceId ? (
+                <Pressable
+                  onPress={() => {
+                    const id = revealedModal.bleDeviceId;
+                    const name = revealedModal.bleDeviceName;
+                    setRevealedModal(null);
+                    setTimeout(() => {
+                      setBleUnlockConsole({
+                        mode: 'post_unlock',
+                        deviceId: id,
+                        deviceName: name,
+                      });
+                    }, 240);
+                  }}
+                  style={[styles.sheetSubmitBtn, { backgroundColor: colors.success, marginTop: 4 }]}
+                >
+                  <Text style={styles.sheetSubmitText}>
+                    {isZh ? '连接蓝牙锁盒并手动开锁' : 'Open BLE Unlock Console'}
+                  </Text>
+                </Pressable>
+              ) : null}
               <Pressable
                 onPress={() => setRevealedModal(null)}
                 style={[styles.sheetSubmitBtn, { backgroundColor: colors.primary }]}
@@ -1758,6 +1908,20 @@ export const LockScreen: React.FC<Props> = ({
           </LiquidGlass>
         </View>
       </Modal>
+
+      {/* Dedicated Bluetooth LockBox Unlock Control Console (Expiry / Hygiene / Post-Unlock) */}
+      <BleUnlockControlModal
+        visible={Boolean(bleUnlockConsole)}
+        mode={bleUnlockConsole?.mode ?? 'post_unlock'}
+        boundDeviceId={bleUnlockConsole?.deviceId}
+        boundDeviceName={bleUnlockConsole?.deviceName}
+        onClose={() => setBleUnlockConsole(null)}
+        onFinishSession={
+          bleUnlockConsole?.mode === 'session_complete'
+            ? handleFinishSessionAfterBleUnlock
+            : undefined
+        }
+      />
     </ScrollView>
   );
 };
@@ -1868,6 +2032,16 @@ const styles = StyleSheet.create({
   extDesc: { fontSize: 12, marginTop: 2, lineHeight: 17 },
   smallPillBtn: { paddingHorizontal: 13, paddingVertical: 8, borderRadius: 999 },
   smallPillBtnText: { fontSize: 12, fontWeight: '700', color: '#FFFFFF' },
+  hygieneBleBtn: {
+    marginTop: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    paddingVertical: 11,
+    borderRadius: 999,
+    borderWidth: 1.2,
+  },
   gachaActions: { flexDirection: 'row', gap: 8 },
   gachaBtn: { flex: 1, paddingVertical: 9, borderRadius: 11, borderWidth: 1, alignItems: 'center' },
   logItem: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 2 },

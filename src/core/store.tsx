@@ -30,12 +30,14 @@ import { LocalLive } from '../native/localLive';
 import { LocalSealed } from '../native/localSealed';
 import { LocalStorage } from '../native/localStorage';
 import {
+  checkBleDeviceLiveConnection,
   connectScannedBleDevice,
   createKunshouSimulatedLockBox,
   createSimulatedLockBox,
   disconnectWebBluetoothDevice,
   pollWindowsBleNotifications,
   readBleCharacteristic,
+  reconnectPairedBleDevice,
   scanRealBluetoothDevice,
   sendBleLockCommand,
   sendRawHexToBleDevice,
@@ -185,8 +187,8 @@ interface AppContextValue {
   completeGachaTask: () => void;
   abandonGachaTask: () => void;
   simulateClockTamperCheck: () => { ok: boolean; message: string };
-  completeAndUnsealLock: () => Promise<string | null>;
-  emergencyBreakLock: () => Promise<string | null>;
+  completeAndUnsealLock: (options?: { skipAutoBleUnlock?: boolean }) => Promise<string | null>;
+  emergencyBreakLock: (options?: { skipAutoBleUnlock?: boolean }) => Promise<string | null>;
   verifyActiveSeal: () => Promise<boolean>;
   deleteLockHistoryItem: (id: string) => void;
   /** BLE actions */
@@ -194,6 +196,8 @@ interface AppContextValue {
   addKunshouVirtualDevice: () => void;
   scanWebBleDevice: (extraServiceUuids?: string[]) => Promise<BleDeviceState>;
   connectBridgeBleDevice: (scanned: BleScannedDevice) => Promise<BleDeviceState>;
+  verifyBleConnection: (id: string) => Promise<boolean>;
+  reconnectBleDevice: (id: string) => Promise<{ ok: boolean; device?: BleDeviceState; error?: string }>;
   refreshBleDeviceStatus: (id: string) => Promise<{ ok: boolean; valueHex?: string; error?: string }>;
   toggleBleConnection: (id: string) => void;
   commandBleDevice: (id: string, action: 'LOCK' | 'UNLOCK') => Promise<{ ok: boolean; blocked?: boolean; error?: string }>;
@@ -1178,26 +1182,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const now = Date.now();
     const allowanceMs = (hyg.allowanceMinutes || 15) * 60 * 1000;
 
-    // If bound to BLE lock box (e.g. KS-CB-Trapped), send temporary unlock pulse (01 06)!
+    // During hygiene opening with a bound BLE lockbox, user controls unlock manually inside the BLE Unlock Console
     let bleNote = '';
     if (activeLock.boundBleDeviceId) {
-      const dev = bleDevices.find((d) => d.id === activeLock.boundBleDeviceId && d.connected);
+      const dev = bleDevices.find((d) => d.id === activeLock.boundBleDeviceId);
       if (dev) {
-        const cmd = await sendBleLockCommand(dev, 'UNLOCK');
-        bleNote = settings.language === 'zh-Hans' ? ` · 已向 ${dev.name} 发送开锁 (${cmd.payloadHex})` : ` · Sent BLE unlock (${cmd.payloadHex})`;
-        setBleLogs((prev) => [
-          {
-            id: uid('blelog'),
-            deviceId: dev.id,
-            deviceName: dev.name,
-            direction: 'TX',
-            command: 'UNLOCK (Hygiene)',
-            payloadHex: cmd.payloadHex,
-            ok: cmd.ok,
-            timestamp: now,
-          },
-          ...prev.slice(0, 79),
-        ]);
+        bleNote =
+          settings.language === 'zh-Hans'
+            ? ` · 请在蓝牙控制台连接「${dev.name}」并手动开锁`
+            : ` · Connect ${dev.name} in BLE console to unlock manually`;
       }
     }
 
@@ -1409,7 +1402,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [activeLock, settings.language]);
 
   const finalizeUnlock = useCallback(
-    async (isEmergency: boolean): Promise<string | null> => {
+    async (isEmergency: boolean, options?: { skipAutoBleUnlock?: boolean }): Promise<string | null> => {
       if (!activeLock) return null;
       // Enforce monotonic clock guard on normal unlock
       if (!isEmergency) {
@@ -1427,7 +1420,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         revealed = await LocalSealed.unseal(activeLock.sealedBox, activeLock.id);
       }
 
-      if (activeLock.boundBleDeviceId) {
+      if (activeLock.boundBleDeviceId && !options?.skipAutoBleUnlock) {
         const dev = bleDevices.find((d) => d.id === activeLock.boundBleDeviceId);
         if (dev && dev.connected) {
           const cmd = await sendBleLockCommand(dev, 'UNLOCK');
@@ -1496,8 +1489,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [activeLock, bleDevices, settings.language]
   );
 
-  const completeAndUnsealLock = useCallback(() => finalizeUnlock(false), [finalizeUnlock]);
-  const emergencyBreakLock = useCallback(() => finalizeUnlock(true), [finalizeUnlock]);
+  const completeAndUnsealLock = useCallback(
+    (options?: { skipAutoBleUnlock?: boolean }) => finalizeUnlock(false, options),
+    [finalizeUnlock]
+  );
+  const emergencyBreakLock = useCallback(
+    (options?: { skipAutoBleUnlock?: boolean }) => finalizeUnlock(true, options),
+    [finalizeUnlock]
+  );
 
   const verifyActiveSeal = useCallback(async () => {
     if (!activeLock?.sealedBox) return false;
@@ -1528,6 +1527,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setBleDevices((prev) => [dev, ...prev.filter((d) => d.id !== dev.id)]);
     return dev;
   }, []);
+
+  const verifyBleConnection = useCallback(
+    async (id: string): Promise<boolean> => {
+      const dev = bleDevices.find((d) => d.id === id);
+      if (!dev) return false;
+      const alive = await checkBleDeviceLiveConnection(dev);
+      setBleDevices((prev) =>
+        prev.map((d) => (d.id === id ? { ...d, connected: alive, lastUpdatedAt: Date.now() } : d))
+      );
+      return alive;
+    },
+    [bleDevices]
+  );
+
+  const reconnectBleDevice = useCallback(
+    async (id: string): Promise<{ ok: boolean; device?: BleDeviceState; error?: string }> => {
+      const dev = bleDevices.find((d) => d.id === id);
+      if (!dev) return { ok: false, error: '未找到该蓝牙设备，请重新扫描连接' };
+      try {
+        const updated = await reconnectPairedBleDevice(dev);
+        setBleDevices((prev) => [updated, ...prev.filter((d) => d.id !== updated.id)]);
+        return { ok: updated.connected, device: updated };
+      } catch (e) {
+        setBleDevices((prev) =>
+          prev.map((d) => (d.id === id ? { ...d, connected: false, lastUpdatedAt: Date.now() } : d))
+        );
+        return { ok: false, error: e instanceof Error ? e.message : String(e) };
+      }
+    },
+    [bleDevices]
+  );
 
   const refreshBleDeviceStatus = useCallback(
     async (id: string): Promise<{ ok: boolean; valueHex?: string; error?: string }> => {
@@ -1620,7 +1650,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const commandBleDevice = useCallback(
     async (id: string, action: 'LOCK' | 'UNLOCK'): Promise<{ ok: boolean; blocked?: boolean; error?: string }> => {
       const dev = bleDevices.find((d) => d.id === id);
-      if (!dev || !dev.connected) return { ok: false };
+      if (!dev) return { ok: false, error: '未找到蓝牙锁盒，请先扫描并连接' };
+      if (!dev.connected) {
+        return { ok: false, error: '蓝牙锁盒尚未连接，请先点击「连接锁盒」确认已连接后再手动解锁' };
+      }
 
       const inHygiene = Boolean(activeLock?.extensions?.hygieneOpening.activeUntil);
       if (
@@ -1640,6 +1673,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             d.id === id
               ? {
                   ...d,
+                  connected: true,
                   locked: action === 'LOCK',
                   lastCommand: action,
                   battery: Math.max(5, d.battery - (d.source === 'simulated' ? 1 : 0)),
@@ -1660,6 +1694,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             );
           }, delayMs);
         }
+      } else if (dev.source !== 'simulated') {
+        // Real BLE write failed — mark disconnected so user explicitly reconnects before retrying
+        setBleDevices((prev) =>
+          prev.map((d) => (d.id === id ? { ...d, connected: false, lastUpdatedAt: Date.now() } : d))
+        );
       }
       setBleLogs((prev) => [
         {
@@ -1879,6 +1918,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addKunshouVirtualDevice,
       scanWebBleDevice,
       connectBridgeBleDevice,
+      verifyBleConnection,
+      reconnectBleDevice,
       refreshBleDeviceStatus,
       toggleBleConnection,
       commandBleDevice,
@@ -1948,6 +1989,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addKunshouVirtualDevice,
       scanWebBleDevice,
       connectBridgeBleDevice,
+      verifyBleConnection,
+      reconnectBleDevice,
       refreshBleDeviceStatus,
       toggleBleConnection,
       commandBleDevice,
